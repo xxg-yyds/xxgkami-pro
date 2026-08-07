@@ -20,13 +20,15 @@ public final class AdminPermissions {
     public static final String NOTIFICATION = "notification";
     public static final String SETTINGS = "settings";
     public static final String MAINTENANCE = "maintenance";
+    public static final String ANNOUNCEMENT = "announcement";
+    public static final String SPEEDTEST = "speedtest";
     public static final String SYSTEM_INFO = "system_info";
     public static final String ADMINS = "admins";
     public static final String LOGS = "logs";
 
     public static final List<String> ALL = List.of(
             OVERVIEW, KEYS, PRICING, ORDERS, API, USERS, NOTIFICATION,
-            SETTINGS, MAINTENANCE, SYSTEM_INFO, ADMINS, LOGS
+            SETTINGS, MAINTENANCE, ANNOUNCEMENT, SPEEDTEST, SYSTEM_INFO, ADMINS, LOGS
     );
 
     private AdminPermissions() {

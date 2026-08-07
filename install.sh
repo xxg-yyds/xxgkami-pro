@@ -2660,6 +2660,31 @@ chmod 664 "$ABS_JAR_PATH" 2>/dev/null || true
 echo -e "${GREEN}后端 JAR 已复制到: $ABS_JAR_PATH${NC}"
 if [ -d "/www/server/panel" ]; then
     echo -e "${YELLOW}宝塔「Java项目」若指向旧 JAR，请在面板中改用上述路径的文件并重启；不要与「systemctl xxgkami」同时启动两套后端（端口 8080 会冲突）。${NC}"
+
+    # 宝塔「Java项目管理」会把进程标准输出重定向到 /www/wwwlogs/java/<项目>/*.log，
+    # 这份日志不受 Logback 管理，默认无限增长会把硬盘写满。这里尽量自动装一份 logrotate 规则兜底；
+    # 任何一步失败都不影响安装主流程继续。
+    if command -v logrotate >/dev/null 2>&1 && [ -d "/etc/logrotate.d" ]; then
+        LOGROTATE_CONF="/etc/logrotate.d/xxgkami-java"
+        if [ ! -f "$LOGROTATE_CONF" ]; then
+            cat > "$LOGROTATE_CONF" <<'EOF'
+/www/wwwlogs/java/*/*.log {
+    daily
+    maxsize 50M
+    rotate 7
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    dateext
+}
+EOF
+            if [ -f "$LOGROTATE_CONF" ]; then
+                echo -e "${GREEN}已自动配置日志切割规则: $LOGROTATE_CONF（宝塔 Java 项目日志超过 50M 自动切割，最多保留 7 份，防止硬盘被日志占满）${NC}"
+            fi
+        fi
+    fi
 fi
 
 # 创建系统服务 (支持开机自启)

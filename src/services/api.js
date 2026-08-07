@@ -1,4 +1,4 @@
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 // API服务配置
 // 优先使用环境变量中的配置，如果没有则根据环境自动判断
@@ -7,6 +7,102 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 let isRefreshing = false;
 let failedQueue = [];
+let authRedirecting = false;
+
+const AUTH_EXPIRED_PATTERNS = [
+  '未登录或登录已失效',
+  '未登录',
+  '登录已失效',
+  '登录已过期',
+  'Login required',
+  'token expired',
+  'Unauthorized'
+];
+
+function isAuthExpiredMessage(message) {
+  if (message == null) return false;
+  const text = String(message).trim();
+  if (!text) return false;
+  return AUTH_EXPIRED_PATTERNS.some((pattern) => text.includes(pattern));
+}
+
+function isAuthExpiredPayload(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (data.code === 401) return true;
+  return isAuthExpiredMessage(data.message || data.error || data.msg);
+}
+
+function redirectToLoginAfterAuthExpired() {
+  if (authRedirecting) return;
+  authRedirecting = true;
+
+  const storedUserInfo = localStorage.getItem('userInfo');
+  let isAdmin = false;
+  if (storedUserInfo) {
+    try {
+      const u = JSON.parse(storedUserInfo);
+      if (u.role === 'admin') isAdmin = true;
+    } catch (e) {}
+  }
+
+  localStorage.removeItem('token');
+  localStorage.removeItem('refreshToken');
+  localStorage.removeItem('user');
+  localStorage.removeItem('userInfo');
+  localStorage.removeItem('isLoggedIn');
+
+  ElMessage.warning('登录已失效，请重新登录');
+
+  if (isAdmin) {
+    window.location.href = '/#/admin';
+  } else {
+    window.location.href = '/#/login';
+  }
+  window.location.reload();
+}
+
+function throwAuthExpired(message = '未登录或登录已失效') {
+  redirectToLoginAfterAuthExpired();
+  const err = new Error(message);
+  err.authExpired = true;
+  throw err;
+}
+
+async function readResponsePayload(response) {
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    return await response.json();
+  }
+  return await response.text();
+}
+
+async function parseErrorMessage(response) {
+  let errorMsg = `HTTP error! status: ${response.status}`;
+  try {
+    const payload = await readResponsePayload(response);
+    if (typeof payload === 'string') {
+      if (payload) errorMsg = payload;
+    } else if (payload?.message) {
+      errorMsg = payload.message;
+    } else if (payload?.error) {
+      errorMsg = payload.error;
+    }
+  } catch (e) {
+    // ignore
+  }
+  return errorMsg;
+}
+
+async function finalizeSuccessfulResponse(response) {
+  const payload = await readResponsePayload(response);
+  if (typeof payload === 'object' && payload !== null && isAuthExpiredPayload(payload)) {
+    throwAuthExpired(payload.message || payload.error || '未登录或登录已失效');
+  }
+  if (typeof payload === 'string' && isAuthExpiredMessage(payload)) {
+    throwAuthExpired(payload);
+  }
+  return payload;
+}
 
 const processQueue = (error, token = null) => {
   failedQueue.forEach(prom => {
@@ -56,9 +152,15 @@ async function apiRequest(endpoint, options = {}) {
        if (isRefreshing) {
          return new Promise((resolve, reject) => {
            failedQueue.push({ resolve, reject });
-         }).then(newToken => {
+         }).then(async (newToken) => {
            config.headers['Authorization'] = `Bearer ${newToken}`;
-           return fetch(url, config).then(res => res.json());
+           const res = await fetch(url, config);
+           if (!res.ok) {
+             const errorMsg = await parseErrorMessage(res);
+             if (isAuthExpiredMessage(errorMsg)) throwAuthExpired(errorMsg);
+             throw new Error(errorMsg);
+           }
+           return finalizeSuccessfulResponse(res);
          });
        }
 
@@ -67,7 +169,7 @@ async function apiRequest(endpoint, options = {}) {
        
        if (!refreshToken) {
            isRefreshing = false;
-           throw new Error('No refresh token available');
+           throwAuthExpired('未登录或登录已失效');
        }
 
        try {
@@ -92,83 +194,34 @@ async function apiRequest(endpoint, options = {}) {
                // Retry original request
                config.headers['Authorization'] = `Bearer ${newToken}`;
                const retryResponse = await fetch(url, config);
-               return await retryResponse.json();
+               if (!retryResponse.ok) {
+                 const errorMsg = await parseErrorMessage(retryResponse);
+                 if (isAuthExpiredMessage(errorMsg)) throwAuthExpired(errorMsg);
+                 throw new Error(errorMsg);
+               }
+               return finalizeSuccessfulResponse(retryResponse);
            } else {
                throw new Error('Refresh failed');
            }
        } catch (refreshError) {
            processQueue(refreshError, null);
            isRefreshing = false;
-           // Clear auth data
-           const storedUserInfo = localStorage.getItem('userInfo');
-           let isAdmin = false;
-           if (storedUserInfo) {
-               try {
-                   const u = JSON.parse(storedUserInfo);
-                   if (u.role === 'admin') isAdmin = true;
-               } catch (e) {}
-           }
-
-           localStorage.removeItem('token');
-           localStorage.removeItem('refreshToken');
-           localStorage.removeItem('user');
-           localStorage.removeItem('userInfo');
-           localStorage.removeItem('isLoggedIn');
-           
-           // Show popup and redirect
-           ElMessageBox.alert('当前登录已过期，请重新登录', '登录过期', {
-             confirmButtonText: '确定',
-             type: 'warning',
-             showClose: false,
-             callback: () => {
-                // If admin, go to admin login (via reload or specific path)
-                // App.vue will handle routing based on URL
-                if (isAdmin) {
-                    // Ensure we are on an admin path so App.vue redirects to admin login
-                    if (!window.location.hash.includes('admin') && !window.location.pathname.includes('admin')) {
-                         window.location.href = '/#/admin';
-                    }
-                    window.location.reload();
-                } else {
-                    // User -> Home
-                    window.location.href = '/';
-                }
-             }
-           });
-           
-           // Throw to stop execution
-           throw refreshError;
+           throwAuthExpired('当前登录已过期，请重新登录');
        }
     }
 
+    // 非 401 但响应体提示未登录（如 CardController 返回 500）
     if (!response.ok) {
-      let errorMsg = `HTTP error! status: ${response.status}`;
-      try {
-        const errorText = await response.text();
-        if (errorText) {
-          try {
-             const errorJson = JSON.parse(errorText);
-             if (errorJson.message) errorMsg = errorJson.message;
-             else errorMsg = errorText;
-          } catch (e) {
-             errorMsg = errorText;
-          }
-        }
-      } catch (e) {
-        // ignore
+      const errorMsg = await parseErrorMessage(response);
+      if (isAuthExpiredMessage(errorMsg)) {
+        throwAuthExpired(errorMsg);
       }
       throw new Error(errorMsg);
     }
-    
-    // Check content type before parsing JSON
-    const contentType = response.headers.get("content-type");
-    if (contentType && contentType.includes("application/json")) {
-      return await response.json();
-    } else {
-      // For non-JSON responses (like simple strings), return text
-      return await response.text();
-    }
+
+    return finalizeSuccessfulResponse(response);
   } catch (error) {
+    if (error?.authExpired) throw error;
     console.error('API request failed:', error);
     throw error;
   }
@@ -522,10 +575,40 @@ export const cardApi = {
   },
 
   /**
-   * 获取所有卡密
+   * 获取所有卡密（一次性全量，仅供导出等低频、需要完整数据集的场景按需调用）
    */
   async getAllCards() {
     return await apiRequest('/cards/admin/all');
+  },
+
+  /**
+   * 卡密管理列表：真正的服务端分页，只拉取当页数据
+   */
+  async getCardsPage({ page = 1, pageSize = 10, storageScope = 'all', searchField = 'card_key', keyword = '' } = {}) {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      storageScope,
+      searchField
+    });
+    if (keyword) {
+      params.set('keyword', keyword);
+    }
+    return await apiRequest(`/cards/admin/page?${params.toString()}`);
+  },
+
+  /**
+   * 跨分页批量勾选："选中已过期的" / "选中已使用的" 等，只返回命中的 {id, storage_type} 列表
+   */
+  async getIdsByFilter({ storageScope = 'all', searchField = 'card_key', keyword = '', condition } = {}) {
+    const params = new URLSearchParams({ storageScope, searchField });
+    if (keyword) {
+      params.set('keyword', keyword);
+    }
+    if (condition) {
+      params.set('condition', condition);
+    }
+    return await apiRequest(`/cards/admin/ids-by-filter?${params.toString()}`);
   },
 
   /**
@@ -924,6 +1007,73 @@ export const openApiEncryptionApi = {
       body: JSON.stringify(data),
     });
   },
+};
+
+/**
+ * 远程公告API服务（管理员 JWT）
+ */
+export const announcementApi = {
+  async getSettings() {
+    return await apiRequest('/admin/announcement');
+  },
+
+  async saveSettings(data) {
+    return await apiRequest('/admin/announcement', {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async uploadImage(file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    return await apiRequest('/admin/announcement/upload-image', {
+      method: 'POST',
+      body: formData
+    });
+  },
+
+  /** 按当前编辑中的表单内容（未必已保存）实时预览对外接口的返回样例 */
+  async preview({ format, title, content, enabled }) {
+    const params = new URLSearchParams();
+    params.set('format', format || 'json');
+    if (title) params.set('title', title);
+    if (content) params.set('content', content);
+    params.set('enabled', enabled ? 'true' : 'false');
+    return await apiRequest(`/admin/announcement/preview?${params.toString()}`);
+  },
+
+  /** 对外公开接口（无需鉴权） */
+  async getPublic(format) {
+    const query = format ? `?format=${encodeURIComponent(format)}` : '';
+    return await apiRequest(`/announcement/public${query}`);
+  }
+};
+
+/**
+ * 测速页面API服务（管理员 JWT）：Gitee/GitHub/授权站/官方网站 的定时检测结果
+ */
+export const speedTestApi = {
+  async getTargets() {
+    return await apiRequest('/admin/speedtest/targets');
+  },
+
+  async getLatest() {
+    return await apiRequest('/admin/speedtest/latest');
+  },
+
+  async getHistory(targetKey, limit = 144) {
+    const params = new URLSearchParams();
+    params.set('targetKey', targetKey);
+    params.set('limit', String(limit));
+    return await apiRequest(`/admin/speedtest/history?${params.toString()}`);
+  },
+
+  async checkNow() {
+    return await apiRequest('/admin/speedtest/check-now', {
+      method: 'POST'
+    });
+  }
 };
 
 /**

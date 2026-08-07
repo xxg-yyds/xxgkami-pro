@@ -10,6 +10,10 @@ public class CardStatus {
     private LocalDateTime expireTime;
     private LocalDateTime lastUseTime;
     private Integer isValid;
+    /** 时间+次数卡密专用：当前窗口起点 */
+    private LocalDateTime cycleStartTime;
+    /** 时间+次数卡密专用：当前窗口内已使用次数 */
+    private Integer cycleUseCount;
 
     public Long getId() {
         return id;
@@ -65,5 +69,21 @@ public class CardStatus {
 
     public void setIsValid(Integer isValid) {
         this.isValid = isValid;
+    }
+
+    public LocalDateTime getCycleStartTime() {
+        return cycleStartTime;
+    }
+
+    public void setCycleStartTime(LocalDateTime cycleStartTime) {
+        this.cycleStartTime = cycleStartTime;
+    }
+
+    public Integer getCycleUseCount() {
+        return cycleUseCount;
+    }
+
+    public void setCycleUseCount(Integer cycleUseCount) {
+        this.cycleUseCount = cycleUseCount;
     }
 }

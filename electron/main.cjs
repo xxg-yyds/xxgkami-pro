@@ -2,7 +2,7 @@ const { app, BrowserWindow, shell, ipcMain } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { checkWindowsEnvironment } = require('./envCheck.cjs')
-const { startInstallerDownload, cancelInstallerDownload } = require('./installerDownload.cjs')
+const { startInstallerDownload, cancelInstallerDownload, checkInstallerFile, runInstaller } = require('./installerDownload.cjs')
 const { stopBackendProcess, getBackendStatus, startBackendProcess, loadMysqlConfig } = require('./backendProcess.cjs')
 const { launchApplication, saveMysqlConfig } = require('./startupLauncher.cjs')
 const { testMysqlConnection } = require('./mysqlTest.cjs')
@@ -137,19 +137,32 @@ app.whenReady().then(async () => {
       }
     }
   })
-  ipcMain.handle('env-download-installer', (event, { key }) =>
-    startInstallerDownload(event.sender, key)
+  ipcMain.handle('env-download-installer', (event, { key, force }) =>
+    startInstallerDownload(event.sender, key, { force: !!force })
   )
   ipcMain.handle('env-cancel-download', (event, { key }) => {
     cancelInstallerDownload(event.sender, key)
     return { canceled: true }
   })
+  ipcMain.handle('check-installer-file', (_event, filePath) => checkInstallerFile(filePath))
+  ipcMain.handle('run-installer', (_event, filePath) => runInstaller(filePath))
   ipcMain.handle('open-external', async (_event, url) => {
     const target = String(url || '').trim()
     if (!/^https?:\/\//i.test(target)) {
       throw new Error('仅允许打开 http/https 链接')
     }
     await shell.openExternal(target)
+    return { success: true }
+  })
+  ipcMain.handle('show-item-in-folder', (_event, filePath) => {
+    const target = String(filePath || '').trim()
+    if (!target) {
+      return { success: false, message: '文件路径为空' }
+    }
+    if (!fs.existsSync(target)) {
+      return { success: false, message: '文件不存在或已被移动' }
+    }
+    shell.showItemInFolder(target)
     return { success: true }
   })
   ipcMain.handle('get-desktop-version', () => ({

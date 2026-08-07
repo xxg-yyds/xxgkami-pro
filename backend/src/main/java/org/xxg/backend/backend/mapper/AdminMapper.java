@@ -25,7 +25,13 @@ public class AdminMapper {
         initColumns();
     }
 
-    private void initColumns() {
+    /**
+     * 新增管理员相关列 + 确保首个管理员为超级管理员。
+     * 构造时执行一次；首次安装向导导入 kami.sql 之前 admins 表可能还不存在，
+     * 届时 ALTER TABLE 会静默失败，因此 {@link org.xxg.backend.backend.service.SetupService}
+     * 在数据库导入完成后会再显式调用本方法一次，避免需要重启进程才能补全字段。
+     */
+    public void initColumns() {
         try {
             jdbcTemplate.execute("ALTER TABLE admins ADD COLUMN totp_secret VARCHAR(255) DEFAULT NULL");
             jdbcTemplate.execute("ALTER TABLE admins ADD COLUMN totp_enabled BOOLEAN DEFAULT FALSE");

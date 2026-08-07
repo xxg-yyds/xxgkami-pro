@@ -1,5 +1,5 @@
 /** 桌面安装包版本（与 Web 业务版 version 独立） */
-const DESKTOP_VERSION = '1.0.0'
+const DESKTOP_VERSION = '1.0.1'
 
 /** 当前桌面版内置的前端/后端业务版本 */
 const BUNDLED_APP_VERSION = '1.0.8'

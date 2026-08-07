@@ -100,6 +100,59 @@ public class CardMapper {
         } catch (Exception e) {
             // exists
         }
+        // 时间+次数混合卡密（time_count）：总时长内按单个时长划分固定窗口，每个窗口限制使用次数
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards MODIFY COLUMN card_type ENUM('time','count','time_count') NOT NULL DEFAULT 'time'");
+        } catch (Exception e) {
+            // 已是最新定义或数据库不支持该语法，忽略
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD COLUMN single_duration INT NOT NULL DEFAULT 0 COMMENT '时间+次数卡：单个时长'");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD COLUMN uses_per_cycle INT NOT NULL DEFAULT 0 COMMENT '时间+次数卡：单个时长内允许使用次数'");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD COLUMN cycle_start_time DATETIME NULL COMMENT '时间+次数卡：当前窗口起点'");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD COLUMN cycle_use_count INT NOT NULL DEFAULT 0 COMMENT '时间+次数卡：当前窗口已用次数'");
+        } catch (Exception e) {
+            // exists
+        }
+        // 重度使用场景优化：卡密量大时，status/card_type/create_time/api_key_id 上没有索引会导致
+        // 统计计数、列表查询全表扫描，卡密越多越慢。索引已存在时 ADD INDEX 会报错，直接忽略即可。
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD INDEX idx_status (status)");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD INDEX idx_card_type (card_type)");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD INDEX idx_create_time (create_time)");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD INDEX idx_api_key_id (api_key_id)");
+        } catch (Exception e) {
+            // exists
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cards ADD INDEX idx_status_create_time (status, create_time)");
+        } catch (Exception e) {
+            // exists
+        }
         System.out.println("Successfully updated cards table columns.");
     }
 
@@ -254,6 +307,17 @@ public class CardMapper {
                 expireTime != null ? Timestamp.valueOf(expireTime) : null, machineCode, cardHash);
     }
 
+    /** 时间+次数卡（高级）核销后同步主表：额外同步当前窗口起点与窗口已用次数，供列表展示。 */
+    public void updateUsageByHash(String cardHash, java.time.LocalDateTime useTime, int status, int remainingCount,
+                                  java.time.LocalDateTime expireTime, String machineCode,
+                                  java.time.LocalDateTime cycleStartTime, int cycleUseCount) {
+        String sql = "UPDATE cards SET status = ?, use_time = ?, remaining_count = ?, expire_time = ?, machine_code = ?, " +
+                "cycle_start_time = ?, cycle_use_count = ? WHERE encrypted_key = ?";
+        jdbcTemplate.update(sql, status, Timestamp.valueOf(useTime), remainingCount,
+                expireTime != null ? Timestamp.valueOf(expireTime) : null, machineCode,
+                cycleStartTime != null ? Timestamp.valueOf(cycleStartTime) : null, cycleUseCount, cardHash);
+    }
+
     /**
      * 更新卡密信息
      */
@@ -261,7 +325,8 @@ public class CardMapper {
         String sql = "UPDATE cards SET status = ?, use_time = ?, expire_time = ?, remaining_count = ?, " +
                      "device_id = ?, ip_address = ?, machine_code = ?, duration = ?, duration_unit = ?, total_count = ?, allow_reverify = ?, " +
                      "stack_time_if_same_machine = ?, allow_self_unbind = ?, require_device_unbind = ?, unbind_cooldown_hours = ?, " +
-                     "unbind_max_count = ?, unbind_count = ?, last_unbind_time = ?, merged_into_card_id = ? WHERE id = ?";
+                     "unbind_max_count = ?, unbind_count = ?, last_unbind_time = ?, merged_into_card_id = ?, " +
+                     "single_duration = ?, uses_per_cycle = ?, cycle_start_time = ?, cycle_use_count = ? WHERE id = ?";
         jdbcTemplate.update(sql,
             card.getStatus(),
             card.getUseTime() != null ? Timestamp.valueOf(card.getUseTime()) : null,
@@ -282,6 +347,10 @@ public class CardMapper {
             card.getUnbindCount() != null ? card.getUnbindCount() : 0,
             card.getLastUnbindTime() != null ? Timestamp.valueOf(card.getLastUnbindTime()) : null,
             card.getMergedIntoCardId(),
+            card.getSingleDuration() != null ? card.getSingleDuration() : 0,
+            card.getUsesPerCycle() != null ? card.getUsesPerCycle() : 0,
+            card.getCycleStartTime() != null ? Timestamp.valueOf(card.getCycleStartTime()) : null,
+            card.getCycleUseCount() != null ? card.getCycleUseCount() : 0,
             card.getId()
         );
     }
@@ -356,8 +425,8 @@ public class CardMapper {
      * 批量插入卡密
      */
     public void batchInsert(List<Card> cards) {
-        String sql = "INSERT INTO cards (card_key, encrypted_key, card_type, duration, duration_unit, total_count, remaining_count, status, verify_method, encryption_type, allow_reverify, create_time, creator_type, creator_id, creator_name, api_key_id, stack_time_if_same_machine, allow_self_unbind, require_device_unbind, unbind_cooldown_hours, unbind_max_count, unbind_count, merged_into_card_id) " +
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO cards (card_key, encrypted_key, card_type, duration, duration_unit, total_count, remaining_count, status, verify_method, encryption_type, allow_reverify, create_time, creator_type, creator_id, creator_name, api_key_id, stack_time_if_same_machine, allow_self_unbind, require_device_unbind, unbind_cooldown_hours, unbind_max_count, unbind_count, merged_into_card_id, single_duration, uses_per_cycle) " +
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
         jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
             @Override
@@ -394,6 +463,8 @@ public class CardMapper {
                 } else {
                     ps.setNull(23, java.sql.Types.BIGINT);
                 }
+                ps.setInt(24, card.getSingleDuration() != null ? card.getSingleDuration() : 0);
+                ps.setInt(25, card.getUsesPerCycle() != null ? card.getUsesPerCycle() : 0);
             }
 
             @Override
@@ -479,6 +550,75 @@ public class CardMapper {
         } catch (org.springframework.dao.EmptyResultDataAccessException e) {
             return null;
         }
+    }
+
+    /** 服务端分页可搜索字段白名单，防止把用户输入拼进列名导致注入。 */
+    private static final java.util.Set<String> FILTERABLE_FIELDS = java.util.Set.of("card_key", "machine_code", "ip_address");
+
+    private static String normalizeFilterField(String field) {
+        return FILTERABLE_FIELDS.contains(field) ? field : "card_key";
+    }
+
+    /**
+     * 服务端分页专用：按字段模糊搜索统计总数。
+     */
+    public long countByFilter(String field, String keyword) {
+        String col = normalizeFilterField(field);
+        String kw = keyword == null ? "" : keyword.trim();
+        Long count;
+        if (kw.isEmpty()) {
+            count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM cards", Long.class);
+        } else {
+            count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM cards WHERE " + col + " LIKE ?",
+                    Long.class,
+                    "%" + kw + "%"
+            );
+        }
+        return count != null ? count : 0L;
+    }
+
+    /**
+     * 服务端分页专用：按字段模糊搜索，按创建时间倒序取前 limit 条。
+     * 配合业务层对 cards / simple_cards 两表结果做内存归并后再切页，避免跨表 UNION 列不对齐的问题。
+     */
+    public List<Card> findTopByFilter(String field, String keyword, int limit) {
+        String col = normalizeFilterField(field);
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) {
+            return jdbcTemplate.query(
+                    "SELECT * FROM cards ORDER BY create_time DESC LIMIT ?",
+                    new CardRowMapper(),
+                    limit
+            );
+        }
+        return jdbcTemplate.query(
+                "SELECT * FROM cards WHERE " + col + " LIKE ? ORDER BY create_time DESC LIMIT ?",
+                new CardRowMapper(),
+                "%" + kw + "%",
+                limit
+        );
+    }
+
+    /**
+     * 跨分页批量勾选专用：只返回命中的 id，不带其余字段，避免像全量列表那样传输过多数据。
+     * condition 取值 expired（时间卡且已到期，非永久）或 used（status != 0），其他值不附加条件。
+     */
+    public List<Long> findIdsByFilter(String field, String keyword, String condition) {
+        String col = normalizeFilterField(field);
+        String kw = keyword == null ? "" : keyword.trim();
+        StringBuilder sql = new StringBuilder("SELECT id FROM cards WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (!kw.isEmpty()) {
+            sql.append(" AND ").append(col).append(" LIKE ?");
+            args.add("%" + kw + "%");
+        }
+        if ("expired".equals(condition)) {
+            sql.append(" AND card_type IN ('time','time_count') AND duration_unit <> 'permanent' AND expire_time IS NOT NULL AND expire_time <= NOW()");
+        } else if ("used".equals(condition)) {
+            sql.append(" AND status <> 0");
+        }
+        return jdbcTemplate.queryForList(sql.toString(), Long.class, args.toArray());
     }
 
     private static class CardRowMapper implements RowMapper<Card> {
@@ -567,6 +707,24 @@ public class CardMapper {
                 if (!rs.wasNull()) {
                     card.setMergedIntoCardId(merged);
                 }
+            } catch (SQLException ignored) {
+            }
+            try {
+                card.setSingleDuration(rs.getInt("single_duration"));
+            } catch (SQLException ignored) {
+            }
+            try {
+                card.setUsesPerCycle(rs.getInt("uses_per_cycle"));
+            } catch (SQLException ignored) {
+            }
+            try {
+                if (rs.getTimestamp("cycle_start_time") != null) {
+                    card.setCycleStartTime(rs.getTimestamp("cycle_start_time").toLocalDateTime());
+                }
+            } catch (SQLException ignored) {
+            }
+            try {
+                card.setCycleUseCount(rs.getInt("cycle_use_count"));
             } catch (SQLException ignored) {
             }
             card.setStorageType("encrypted");

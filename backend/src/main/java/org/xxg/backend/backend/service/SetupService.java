@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -60,8 +61,39 @@ public class SetupService {
     @Autowired
     private RemoteUpdateService remoteUpdateService;
 
+    // 远程 version.json 探测（Gitee/GitHub 双通道 ping + 拉取）在弱网/被墙环境下单次耗时可达 20~30 秒。
+    // 早期实现在每次 /api/setup/status（即每次刷新管理后台）时同步调用，导致后台刷新经常「卡很久」。
+    // 现在改为后台定时任务异步刷新缓存，getStatus() 只读缓存，绝不阻塞请求线程。
+    private volatile Optional<String> cachedRemoteVersion = Optional.empty();
+    private volatile boolean remoteVersionCacheWarming = false;
+
     @Autowired(required = false)
     private SystemMonitorService systemMonitorService;
+
+    // 以下几个 Mapper 的建表/补列逻辑只在各自 Bean 构造时执行一次（此时 admins 等业务表可能还不存在，
+    // 因为首次安装向导尚未导入 kami.sql，导致 ALTER/CREATE 静默失败或被 isBusinessDatabaseReady() 跳过）。
+    // 数据库导入完成后需要在同一进程内重新调用一次，否则必须重启进程才能补全字段/建表，
+    // 期间会出现管理员权限字段缺失、后台无菜单等问题。
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.AdminMapper adminMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.MaintenanceMapper maintenanceMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.ApiKeyMapper apiKeyMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.OpenPlatformTokenMapper openPlatformTokenMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.ApiKeyMachineSpecRedemptionMapper apiKeyMachineSpecRedemptionMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.AnnouncementMapper announcementMapper;
+
+    @Autowired(required = false)
+    private org.xxg.backend.backend.mapper.SpeedTestMapper speedTestMapper;
 
     @Value("${spring.datasource.url:jdbc:mysql://localhost:3306/kami}")
     private String configuredDatasourceUrl;
@@ -274,6 +306,10 @@ public class SetupService {
         }
 
         updateDatasourceConfig(host, port, username, password);
+
+        // 导入完成后，若当前进程的数据源本就指向刚导入的这个库（本机部署的常见情况），
+        // 立即在同一进程内补全 admins 等表的新增列/新表，避免必须重启进程才能生效。
+        reinitializeBusinessMapperSchemas();
 
         Map<String, Object> result = new HashMap<>();
         result.put("success", true);
@@ -545,6 +581,9 @@ public class SetupService {
     public Map<String, Object> completeSetup(Map<String, Object> meta) throws IOException {
         setupMarkerService.writeComplete(meta);
         writeCurrentAppVersionRecord();
+        // 安装向导收尾时兜底再补一次：即便某些环节跳过了 installDatabase()，
+        // 只要 admins 表已经存在，也能确保权限字段/新表补全，登录后台不会出现无菜单栏的情况。
+        reinitializeBusinessMapperSchemas();
         Map<String, Object> r = new HashMap<>();
         r.put("setupComplete", true);
         r.put("markerFile", setupMarkerService.resolveMarkerPath().toString());
@@ -569,13 +608,105 @@ public class SetupService {
         return r;
     }
 
+    /**
+     * 重新执行各业务表的建表/补列逻辑（幂等）。
+     * 用于首次安装向导导入 kami.sql 之后，在不重启进程的情况下立即补全：
+     * admins 表的 status/is_super/permissions/created_by 列（并确保首个管理员为超级管理员），
+     * 以及 open_platform_tokens / system_announcement / speed_test_records 等运行时才建表的新表。
+     * 每一项独立 try-catch，避免其中一项异常影响其余项。
+     */
+    private void reinitializeBusinessMapperSchemas() {
+        if (adminMapper != null) {
+            try {
+                adminMapper.initColumns();
+            } catch (Exception e) {
+                System.err.println("补全 admins 表结构失败: " + e.getMessage());
+            }
+        }
+        if (maintenanceMapper != null) {
+            try {
+                maintenanceMapper.initTable();
+            } catch (Exception e) {
+                System.err.println("初始化 system_maintenance 表失败: " + e.getMessage());
+            }
+        }
+        if (apiKeyMapper != null) {
+            try {
+                apiKeyMapper.initSchema();
+            } catch (Exception e) {
+                System.err.println("初始化 api_keys 表结构失败: " + e.getMessage());
+            }
+        }
+        if (openPlatformTokenMapper != null) {
+            try {
+                openPlatformTokenMapper.initSchema();
+            } catch (Exception e) {
+                System.err.println("初始化 open_platform_tokens 表失败: " + e.getMessage());
+            }
+        }
+        if (apiKeyMachineSpecRedemptionMapper != null) {
+            try {
+                apiKeyMachineSpecRedemptionMapper.initSchema();
+            } catch (Exception e) {
+                System.err.println("初始化 api_key_machine_spec_redemption 表失败: " + e.getMessage());
+            }
+        }
+        if (announcementMapper != null) {
+            try {
+                announcementMapper.initTable();
+            } catch (Exception e) {
+                System.err.println("初始化 system_announcement 表失败: " + e.getMessage());
+            }
+        }
+        if (speedTestMapper != null) {
+            try {
+                speedTestMapper.initTable();
+            } catch (Exception e) {
+                System.err.println("初始化 speed_test_records 表失败: " + e.getMessage());
+            }
+        }
+    }
+
     private void writeCurrentAppVersionRecord() throws IOException {
         String v = setupVersionService.readLocalAppVersion().orElse("0.0.0");
         setupVersionService.writeRecordedVersion(v);
     }
 
+    /** 读取缓存的远程版本号，不发起网络请求，保证 /api/setup/status 快速返回。 */
     private Optional<String> fetchRemoteAppVersion() {
-        return remoteUpdateService.fetchRemoteVersion();
+        triggerRemoteVersionCacheWarmupIfNeeded();
+        return cachedRemoteVersion;
+    }
+
+    /** 首次访问且缓存尚未预热时，后台异步拉取一次，避免一直返回空值。 */
+    private void triggerRemoteVersionCacheWarmupIfNeeded() {
+        if (cachedRemoteVersion.isPresent() || remoteVersionCacheWarming) {
+            return;
+        }
+        synchronized (this) {
+            if (cachedRemoteVersion.isPresent() || remoteVersionCacheWarming) {
+                return;
+            }
+            remoteVersionCacheWarming = true;
+        }
+        Thread t = new Thread(this::refreshRemoteVersionCache, "remote-version-cache-warmup");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 每 30 分钟后台刷新一次远程版本缓存（不影响启动速度，也不阻塞任何请求）。 */
+    @Scheduled(initialDelay = 15000, fixedDelay = 30 * 60 * 1000)
+    public void scheduledRefreshRemoteVersionCache() {
+        refreshRemoteVersionCache();
+    }
+
+    private void refreshRemoteVersionCache() {
+        try {
+            cachedRemoteVersion = remoteUpdateService.fetchRemoteVersion();
+        } catch (Exception ignored) {
+        } finally {
+            remoteVersionCacheWarming = false;
+        }
     }
 
     private void applyAdminInfoFromDatabase(Map<String, Object> target) {

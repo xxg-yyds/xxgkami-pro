@@ -1,12 +1,13 @@
 package org.xxg.backend.backend.entity;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import java.io.Serializable;
 import java.time.LocalDateTime;
 
 /**
  * 卡密实体类
  */
-public class Card {
+public class Card implements Serializable {
     private Long id;
     
     @JsonProperty("card_key")
@@ -107,6 +108,22 @@ public class Card {
     @JsonProperty("storage_type")
     private String storageType;
 
+    /** 时间+次数卡密专用：单个时长（与 durationUnit 同单位），总时长必须是它的整数倍 */
+    @JsonProperty("single_duration")
+    private Integer singleDuration;
+
+    /** 时间+次数卡密专用：单个时长窗口内允许使用的次数上限 */
+    @JsonProperty("uses_per_cycle")
+    private Integer usesPerCycle;
+
+    /** 时间+次数卡密专用：当前窗口起点（运行时状态，锚定自首次激活时间） */
+    @JsonProperty("cycle_start_time")
+    private LocalDateTime cycleStartTime;
+
+    /** 时间+次数卡密专用：当前窗口内已使用次数（运行时状态） */
+    @JsonProperty("cycle_use_count")
+    private Integer cycleUseCount;
+
     // Getters and Setters
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -200,4 +217,16 @@ public class Card {
 
     public String getStorageType() { return storageType; }
     public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public Integer getSingleDuration() { return singleDuration; }
+    public void setSingleDuration(Integer singleDuration) { this.singleDuration = singleDuration; }
+
+    public Integer getUsesPerCycle() { return usesPerCycle; }
+    public void setUsesPerCycle(Integer usesPerCycle) { this.usesPerCycle = usesPerCycle; }
+
+    public LocalDateTime getCycleStartTime() { return cycleStartTime; }
+    public void setCycleStartTime(LocalDateTime cycleStartTime) { this.cycleStartTime = cycleStartTime; }
+
+    public Integer getCycleUseCount() { return cycleUseCount; }
+    public void setCycleUseCount(Integer cycleUseCount) { this.cycleUseCount = cycleUseCount; }
 }

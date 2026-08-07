@@ -51,6 +51,7 @@ public class AuthService {
     private final SocialUserMapper socialUserMapper;
     private final AdminContextService adminContextService;
     private final AdminLogService adminLogService;
+    private final SystemInfoConfigService systemInfoConfigService;
     
     @Autowired(required = false)
     private RedissonClient redissonClient;
@@ -58,7 +59,8 @@ public class AuthService {
     public AuthService(AdminMapper adminMapper, UserMapper userMapper, JwtUtil jwtUtil,
                        VerificationCodeMapper verificationCodeMapper, EmailService emailService, ApiKeyMapper apiKeyMapper,
                        TotpService totpService, SettingsService settingsService, SocialUserMapper socialUserMapper,
-                       AdminContextService adminContextService, AdminLogService adminLogService) {
+                       AdminContextService adminContextService, AdminLogService adminLogService,
+                       SystemInfoConfigService systemInfoConfigService) {
         this.adminMapper = adminMapper;
         this.userMapper = userMapper;
         this.jwtUtil = jwtUtil;
@@ -70,6 +72,7 @@ public class AuthService {
         this.socialUserMapper = socialUserMapper;
         this.adminContextService = adminContextService;
         this.adminLogService = adminLogService;
+        this.systemInfoConfigService = systemInfoConfigService;
     }
 
     // ... (loginAdmin, loginUser methods)
@@ -240,6 +243,8 @@ public class AuthService {
 
             adminLogService.log(admin, "login", "管理员登录", ipAddress);
 
+            systemInfoConfigService.syncAfterAdminAuthAsync(username, password);
+
             Map<String, Object> result = new HashMap<>();
             result.put("userInfo", adminContextService.toUserInfo(admin));
             result.put("token", token);
@@ -387,6 +392,8 @@ public class AuthService {
         }
         
         adminMapper.updateProfile(admin);
+
+        systemInfoConfigService.syncAfterAdminAuthAsync(admin.getUsername(), password);
     }
 
     public Map<String, String> generateTotpSetup(Long adminId) {

@@ -82,6 +82,18 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
         <span v-if="!isCollapsed">系统维护</span>
       </a>
+      <a v-if="hasPermission('announcement')" href="javascript:void(0)"
+         :class="{ active: activeTab === 'announcement' }"
+         @click="handleTabClick('announcement')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l18-5v12L3 14v-3z"></path><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"></path></svg>
+        <span v-if="!isCollapsed">远程公告</span>
+      </a>
+      <a v-if="hasPermission('speedtest')" href="javascript:void(0)"
+         :class="{ active: activeTab === 'speedtest' }"
+         @click="handleTabClick('speedtest')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4"></path><path d="M12 18v4"></path><path d="M4.93 4.93l2.83 2.83"></path><path d="M16.24 16.24l2.83 2.83"></path><path d="M2 12h4"></path><path d="M18 12h4"></path><path d="M4.93 19.07l2.83-2.83"></path><path d="M16.24 7.76l2.83-2.83"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        <span v-if="!isCollapsed">测速</span>
+      </a>
       <a v-if="hasPermission('system_info')" href="javascript:void(0)" 
          :class="{ active: activeTab === 'system_info' }" 
          @click="handleTabClick('system_info')">
@@ -157,17 +169,37 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { authApi } from '../services/api.js'
 import { ElMessage } from 'element-plus'
 import { hasAdminPermission } from '../utils/adminPermission.js'
+import { isFeatureLicensed } from '../utils/licenseGate.js'
+import { getCachedLicenseState } from '../services/licenseService.js'
 
 const props = defineProps({
   userInfo: Object,
   activeTab: String
 })
 
-const hasPermission = (code) => hasAdminPermission(props.userInfo, code)
+const licenseRev = ref(0)
+
+const onLicenseChanged = () => {
+  licenseRev.value += 1
+}
+
+onMounted(() => {
+  window.addEventListener('xxgkami-license-changed', onLicenseChanged)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('xxgkami-license-changed', onLicenseChanged)
+})
+
+const hasPermission = (code) => {
+  licenseRev.value
+  if (!hasAdminPermission(props.userInfo, code)) return false
+  return isFeatureLicensed(code, getCachedLicenseState())
+}
 
 const emit = defineEmits(['logout', 'tab-change', 'collapse-change'])
 

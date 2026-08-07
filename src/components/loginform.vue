@@ -91,8 +91,14 @@
               <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
             </button>
           </div>
-          <div class="forgot-password-link">
-            <a href="#" @click.prevent="showForgotPassword = true">忘记密码？</a>
+          <div class="login-form-options">
+            <label class="remember-password">
+              <input type="checkbox" v-model="rememberPassword" :disabled="loading" />
+              <span>记住密码</span>
+            </label>
+            <div class="forgot-password-link">
+              <a href="#" @click.prevent="showForgotPassword = true">忘记密码？</a>
+            </div>
           </div>
         </div>
 
@@ -231,6 +237,11 @@
             <div class="form-group">
               <label>邮箱</label>
               <input type="email" v-model="forgotPasswordForm.email" required placeholder="请输入注册时的邮箱">
+              <p class="forgot-password-tip">
+                若未配置邮箱，请前往
+                <a href="https://authorize.xxgkami.com" target="_blank" rel="noopener noreferrer">authorize.xxgkami.com</a>
+                授权站进行查看
+              </p>
             </div>
              <div class="form-group">
                <label>验证码</label>
@@ -378,9 +389,8 @@ const switchToUser = () => {
   userType.value = 'user'
   errorMessage.value = ''
   successMessage.value = ''
-  loginForm.username = ''
-  loginForm.password = ''
   loginForm.totpCode = ''
+  loadSavedLoginCredentials()
   emit('switch-to-user')
 }
 
@@ -488,6 +498,8 @@ const oauthLoginTypes = reactive({
 })
 
 onMounted(async () => {
+  loadSavedLoginCredentials()
+
   const prefill = sessionStorage.getItem('prefill_admin_username')
   if (prefill && userType.value === 'admin') {
     loginForm.username = prefill
@@ -759,15 +771,57 @@ const loginForm = reactive({
   totpCode: ''
 })
 
-watch(userType, () => {
-  if (!loginForm.username || !loginForm.password) {
-    return
+const rememberPassword = ref(false)
+
+const LOGIN_REMEMBER_KEYS = {
+  admin: 'xxgkami_login_remember_admin',
+  user: 'xxgkami_login_remember_user'
+}
+
+function loadSavedLoginCredentials() {
+  const key = LOGIN_REMEMBER_KEYS[userType.value]
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) {
+      loginForm.username = ''
+      loginForm.password = ''
+      rememberPassword.value = false
+      return
+    }
+    const saved = JSON.parse(raw)
+    if (saved?.remember && saved.username) {
+      loginForm.username = saved.username
+      loginForm.password = saved.password || ''
+      rememberPassword.value = true
+      return
+    }
+  } catch {
+    // ignore invalid cache
   }
-  
+  loginForm.username = ''
+  loginForm.password = ''
+  rememberPassword.value = false
+}
+
+function persistLoginCredentials() {
+  const key = LOGIN_REMEMBER_KEYS[userType.value]
+  if (rememberPassword.value) {
+    localStorage.setItem(key, JSON.stringify({
+      remember: true,
+      username: loginForm.username,
+      password: loginForm.password
+    }))
+  } else {
+    localStorage.removeItem(key)
+  }
+}
+
+watch(userType, () => {
   errorMessage.value = ''
   successMessage.value = ''
   loginForm.totpCode = ''
   showTotpInput.value = false
+  loadSavedLoginCredentials()
 })
 
 // emit already declared above
@@ -882,6 +936,8 @@ const handleLogin = async () => {
       if (resultData.refreshToken) {
         localStorage.setItem('refreshToken', resultData.refreshToken)
       }
+
+      persistLoginCredentials()
 
       emit('login-success', {
         userInfo: resultData.userInfo,
@@ -1208,7 +1264,30 @@ const resetForm = () => {
 
 .forgot-password-link {
   text-align: right;
+}
+
+.login-form-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-top: 0.5rem;
+  gap: 0.75rem;
+}
+
+.remember-password {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+  color: #6b7280;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-password input {
+  width: 1rem;
+  height: 1rem;
+  cursor: pointer;
 }
 
 .forgot-password-link a {
@@ -1396,5 +1475,21 @@ const resetForm = () => {
 
 .register-form .form-group {
   margin-bottom: 1rem;
+}
+
+.forgot-password-tip {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: #6b7280;
+}
+
+.forgot-password-tip a {
+  color: #6366f1;
+  text-decoration: none;
+}
+
+.forgot-password-tip a:hover {
+  text-decoration: underline;
 }
 </style>

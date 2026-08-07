@@ -13,6 +13,8 @@ import org.xxg.backend.backend.entity.Card;
 import org.xxg.backend.backend.entity.Order;
 import org.xxg.backend.backend.entity.User;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -28,6 +30,7 @@ import org.xxg.backend.backend.mapper.CardCipherMapper;
 import org.xxg.backend.backend.mapper.CardStatusMapper;
 import org.xxg.backend.backend.entity.CardCipher;
 import org.xxg.backend.backend.entity.CardStatus;
+import org.redisson.api.RBucket;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.RLock;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -68,6 +71,9 @@ public class CardService {
     
     @Autowired(required = false)
     private RedissonClient redissonClient;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
     
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -172,6 +178,51 @@ public class CardService {
 
                 card.setUseTime(now);
                 card.setExpireTime(resolveActivationExpireTime(card, now));
+                card.setStatus(1);
+                card.setDeviceId(deviceId);
+                card.setIpAddress(ipAddress);
+                if (normalizeMachineCode(machineCode) != null) {
+                    card.setMachineCode(normalizeMachineCode(machineCode));
+                }
+                isUpdated = true;
+            }
+        } else if ("time_count".equals(card.getCardType())) {
+            if (card.getStatus() != null && card.getStatus() != 0) {
+                // 已激活：先校验总时长是否到期，再判断当前固定窗口内的使用次数
+                if (!isPermanentUnit(durationUnitOf(card))
+                        && card.getExpireTime() != null && card.getExpireTime().isBefore(now)) {
+                    throw new RuntimeException("卡密已过期");
+                }
+                int singleDuration = card.getSingleDuration() != null ? card.getSingleDuration() : 0;
+                int usesPerCycle = card.getUsesPerCycle() != null ? card.getUsesPerCycle() : 0;
+                CycleWindow window = resolveCycleWindow(card.getUseTime(), durationUnitOf(card), singleDuration,
+                        card.getCycleStartTime(), now);
+                if (window != null && usesPerCycle > 0) {
+                    int currentCycleCount = window.isNewWindow
+                            ? 0
+                            : (card.getCycleUseCount() != null ? card.getCycleUseCount() : 0);
+                    if (currentCycleCount >= usesPerCycle) {
+                        throw new RuntimeException("本时段使用次数已用尽，请等待下一时段");
+                    }
+                    card.setCycleStartTime(window.windowStart);
+                    card.setCycleUseCount(currentCycleCount + 1);
+                    isUpdated = true;
+                }
+                card.setDeviceId(deviceId);
+                card.setIpAddress(ipAddress);
+                if (normalizeMachineCode(card.getMachineCode()) == null && normalizeMachineCode(machineCode) != null) {
+                    card.setMachineCode(normalizeMachineCode(machineCode));
+                    isUpdated = true;
+                }
+                if (!isUpdated && needsMachinePersist) {
+                    persistCard(card);
+                }
+            } else {
+                // 首次核销：激活总时长，并开启第一个使用窗口（本次调用即计入窗口第 1 次）
+                card.setUseTime(now);
+                card.setExpireTime(resolveActivationExpireTime(card, now));
+                card.setCycleStartTime(now);
+                card.setCycleUseCount(1);
                 card.setStatus(1);
                 card.setDeviceId(deviceId);
                 card.setIpAddress(ipAddress);
@@ -287,6 +338,19 @@ public class CardService {
         }
     }
 
+    /**
+     * 时间+次数混合卡密（time_count）校验：总时长与单个时长须为正整数，且总时长必须是单个时长的整数倍。
+     * 例如总时长 9，单个时长只能是 1、3、9；总时长 5、单个时长 3 则不符合（5 不是 3 的整数倍）。
+     */
+    public static void validateTimeCountRatio(int totalDuration, int singleDuration) {
+        if (totalDuration <= 0 || singleDuration <= 0) {
+            throw new RuntimeException("总时长与单个时长必须为正整数");
+        }
+        if (totalDuration % singleDuration != 0) {
+            throw new RuntimeException("时长不符合：总时长必须是单个时长的整数倍");
+        }
+    }
+
     private String durationUnitOf(Card card) {
         return normalizeDurationUnit(card != null ? card.getDurationUnit() : null);
     }
@@ -310,6 +374,34 @@ public class CardService {
         }
         int dur = card.getDuration() != null ? card.getDuration() : 0;
         return addDuration(now, dur, durationUnitOf(card));
+    }
+
+    /** 「时间+次数」卡窗口计算结果：本次调用应归属的窗口起点，以及该窗口是否与已持久化的窗口不同（需要重新计数）。 */
+    private static final class CycleWindow {
+        final LocalDateTime windowStart;
+        final boolean isNewWindow;
+        CycleWindow(LocalDateTime windowStart, boolean isNewWindow) {
+            this.windowStart = windowStart;
+            this.isNewWindow = isNewWindow;
+        }
+    }
+
+    /**
+     * 计算「时间+次数」卡在 {@code now} 时刻所处的固定窗口（锚定自激活时间 {@code activationAnchor}，
+     * 按 {@code singleDuration} 切分，不管中间窗口是否被实际使用过）。仅计算，不做任何持久化。
+     */
+    private CycleWindow resolveCycleWindow(LocalDateTime activationAnchor, String unit, int singleDuration,
+                                            LocalDateTime persistedCycleStart, LocalDateTime now) {
+        if (activationAnchor == null || singleDuration <= 0) {
+            return null;
+        }
+        long elapsedUnits = "hours".equals(normalizeDurationUnit(unit))
+                ? java.time.Duration.between(activationAnchor, now).toHours()
+                : java.time.Duration.between(activationAnchor, now).toDays();
+        long windowIndex = Math.max(0L, elapsedUnits) / singleDuration;
+        LocalDateTime expectedStart = addDuration(activationAnchor, windowIndex * singleDuration, unit);
+        boolean isNewWindow = persistedCycleStart == null || !persistedCycleStart.isEqual(expectedStart);
+        return new CycleWindow(expectedStart, isNewWindow);
     }
 
     private boolean canStackTimeCard(Card card) {
@@ -612,19 +704,48 @@ public class CardService {
                 stackTimeIfSameMachine, allowSelfUnbind, durationUnit, null, null, null);
     }
 
+    // 注意：本方法不加 @Transactional —— 高级加密卡分支（createAdvancedCards）单张卡的 Argon2id
+    // 哈希计算较慢（64MB 内存、3 次迭代），若在此处开启事务会导致整个大批量生成过程中一直占用一个数据库
+    // 连接，批量越大占用越久，容易在并发场景下把连接池耗尽拖垮其他接口。真正的三表原子写入改为在
+    // createAdvancedCards 内部用编程式事务，只包住最后的批量 INSERT，不包住耗时的加密循环。
     public List<Card> createCards(int count, String cardType, int duration, int totalCount,
                                  String verifyMethod, String encryptionType, int allowReverify,
                                  String creatorType, Long creatorId, String creatorName, Long apiKeyId,
                                  boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit,
                                  Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount) {
+        return createCards(count, cardType, duration, totalCount, verifyMethod, encryptionType,
+                allowReverify, creatorType, creatorId, creatorName, apiKeyId,
+                stackTimeIfSameMachine, allowSelfUnbind, durationUnit, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount,
+                null, null);
+    }
+
+    public List<Card> createCards(int count, String cardType, int duration, int totalCount,
+                                 String verifyMethod, String encryptionType, int allowReverify,
+                                 String creatorType, Long creatorId, String creatorName, Long apiKeyId,
+                                 boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit,
+                                 Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount,
+                                 Integer singleDuration, Integer usesPerCycle) {
 
         if ("advanced".equalsIgnoreCase(encryptionType)) {
-            return createAdvancedCards(count, totalCount, duration, allowReverify, creatorId, creatorType, creatorName, apiKeyId,
-                    stackTimeIfSameMachine, allowSelfUnbind, durationUnit, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount);
+            return createAdvancedCards(count, cardType, totalCount, duration, allowReverify, creatorId, creatorType, creatorName, apiKeyId,
+                    stackTimeIfSameMachine, allowSelfUnbind, durationUnit, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount,
+                    singleDuration, usesPerCycle);
         }
 
         String unit = normalizeDurationUnit(durationUnit);
-        if ("time".equals(cardType) && !isPermanentUnit(unit)) {
+        boolean isTimeCountCard = "time_count".equals(cardType);
+        int effectiveSingleDuration = singleDuration != null ? singleDuration : 0;
+        int effectiveUsesPerCycle = usesPerCycle != null ? usesPerCycle : 0;
+        if (isTimeCountCard) {
+            if (isPermanentUnit(unit)) {
+                throw new RuntimeException("时间+次数卡不支持永久时长");
+            }
+            validateDurationForUnit(duration, unit);
+            validateTimeCountRatio(duration, effectiveSingleDuration);
+            if (effectiveUsesPerCycle <= 0) {
+                throw new RuntimeException("单个时长内使用次数须为正整数");
+            }
+        } else if ("time".equals(cardType) && !isPermanentUnit(unit)) {
             validateDurationForUnit(duration, unit);
         }
                                      
@@ -651,8 +772,8 @@ public class CardService {
             card.setCardType(cardType);
             card.setDuration(isPermanentUnit(unit) ? 0 : duration);
             card.setDurationUnit(unit);
-            card.setTotalCount(totalCount);
-            card.setRemainingCount(totalCount);
+            card.setTotalCount(isTimeCountCard ? 0 : totalCount);
+            card.setRemainingCount(isTimeCountCard ? 0 : totalCount);
             card.setStatus(0); // 未使用
             card.setVerifyMethod(verifyMethod);
             card.setEncryptionType(encType);
@@ -664,12 +785,17 @@ public class CardService {
             card.setCreatorName(creatorName);
             card.setApiKeyId(apiKeyId);
             card.setStackTimeIfSameMachine(stackTimeIfSameMachine && "time".equals(cardType));
+            if (isTimeCountCard) {
+                card.setSingleDuration(effectiveSingleDuration);
+                card.setUsesPerCycle(effectiveUsesPerCycle);
+            }
             populateSelfUnbindSettings(card, allowSelfUnbind, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount);
 
             cards.add(card);
         }
 
         cardMapper.batchInsert(cards);
+        evictAllCardsCache();
         return cards;
     }
 
@@ -751,6 +877,7 @@ public class CardService {
     @Transactional
     public void deleteCard(Long id, String storageType) {
         deleteCardCascade(id, storageType);
+        evictAllCardsCache();
     }
 
     /**
@@ -786,10 +913,33 @@ public class CardService {
                 n++;
             }
         }
+        evictAllCardsCache();
         return n;
     }
 
+    private static final String ALL_CARDS_CACHE_KEY = "xxg:cards:all";
+    private static final Duration ALL_CARDS_CACHE_TTL = Duration.ofSeconds(8);
+
+    /**
+     * 管理端「卡密管理」全量列表。卡密量大时该查询本身较重（两张表 + 补全 card_status），
+     * 用短 TTL 的 Redis 缓存吸收短时间内的重复请求（切换标签页、多次刷新、多管理员同时打开等）。
+     * 8 秒的 TTL 足以应对高频重复读取，又能保证新增/编辑几秒内就能在列表看到，无需在每个写接口
+     * 都手动清缓存，兼顾正确性与实现复杂度。
+     */
+    @SuppressWarnings("unchecked")
     public List<Card> getAllCards() {
+        if (redissonClient != null) {
+            try {
+                RBucket<List<Card>> bucket = redissonClient.getBucket(ALL_CARDS_CACHE_KEY);
+                List<Card> cached = bucket.get();
+                if (cached != null) {
+                    return cached;
+                }
+            } catch (Exception ignored) {
+                // 缓存读取异常时直接走数据库，不影响主流程
+            }
+        }
+
         List<Card> list = new ArrayList<>(cardMapper.findAll());
         enrichAdvancedTimeCardExpireFromStatus(list);
         list.addAll(simpleCardMapper.findAll());
@@ -799,32 +949,71 @@ public class CardService {
             if (b.getCreateTime() == null) return -1;
             return b.getCreateTime().compareTo(a.getCreateTime());
         });
+
+        if (redissonClient != null) {
+            try {
+                redissonClient.getBucket(ALL_CARDS_CACHE_KEY).set(list, ALL_CARDS_CACHE_TTL);
+            } catch (Exception ignored) {
+            }
+        }
         return list;
+    }
+
+    /** 管理端增删改（批量生成/导入/编辑/启停/删除）后主动清缓存，让列表立刻可见最新数据。 */
+    private void evictAllCardsCache() {
+        if (redissonClient == null) {
+            return;
+        }
+        try {
+            redissonClient.getBucket(ALL_CARDS_CACHE_KEY).delete();
+        } catch (Exception ignored) {
+        }
     }
 
     /**
      * 高级时间卡在核销时曾未把 card_status.expire_time 同步到 cards.expire_time，列表会误显「未激活」。
      * 从 card_status 补全内存中的过期时间（并尽量回写主表一行，修复历史脏数据）。
+     *
+     * 注意：卡密量大时逐条查询 card_status 是典型 N+1 问题（几千张卡=几千次额外 DB 往返），
+     * 这里改为先收集需要补全的 hash，一次批量 IN 查询后再回填，数量再多也只有 1~几次查询。
      */
     private void enrichAdvancedTimeCardExpireFromStatus(List<Card> cards) {
         if (cards == null || cards.isEmpty()) {
             return;
         }
+        List<Card> needsExpireBackfill = new ArrayList<>();
+        List<Card> timeCountCards = new ArrayList<>();
+        List<String> hashes = new ArrayList<>();
         for (Card c : cards) {
             if (c.getEncryptionType() == null || !"advanced".equalsIgnoreCase(c.getEncryptionType())) {
                 continue;
             }
-            if (!"time".equals(c.getCardType())) {
+            boolean isTimeCard = "time".equals(c.getCardType());
+            boolean isTimeCountCard = "time_count".equals(c.getCardType());
+            if (!isTimeCard && !isTimeCountCard) {
                 continue;
             }
             if (c.getEncryptedKey() == null || c.getEncryptedKey().isEmpty()) {
                 continue;
             }
-            if (c.getExpireTime() != null) {
-                continue;
+            if (isTimeCountCard) {
+                // 时间+次数卡：过期时间需要跟时间卡一样回填，另外每次核销都会变化的窗口状态
+                // （cycle_start_time/cycle_use_count）也一并从权威存储 card_status 同步，避免
+                // cards 主表同步失败时列表显示的窗口次数与实际不一致。
+                timeCountCards.add(c);
+                hashes.add(c.getEncryptedKey());
+            } else if (c.getExpireTime() == null) {
+                needsExpireBackfill.add(c);
+                hashes.add(c.getEncryptedKey());
             }
-            try {
-                CardStatus st = cardStatusMapper.findByCardHash(c.getEncryptedKey());
+        }
+        if (needsExpireBackfill.isEmpty() && timeCountCards.isEmpty()) {
+            return;
+        }
+        try {
+            Map<String, CardStatus> statusByHash = cardStatusMapper.findByCardHashes(hashes);
+            for (Card c : needsExpireBackfill) {
+                CardStatus st = statusByHash.get(c.getEncryptedKey());
                 if (st != null && st.getExpireTime() != null) {
                     c.setExpireTime(st.getExpireTime());
                     try {
@@ -833,10 +1022,125 @@ public class CardService {
                         // 列表展示已正确；回写失败不影响
                     }
                 }
-            } catch (Exception ignored) {
-                // ignore per-row
+            }
+            for (Card c : timeCountCards) {
+                CardStatus st = statusByHash.get(c.getEncryptedKey());
+                if (st == null) {
+                    continue;
+                }
+                if (c.getExpireTime() == null && st.getExpireTime() != null) {
+                    c.setExpireTime(st.getExpireTime());
+                    try {
+                        cardMapper.updateExpireTimeByHash(c.getEncryptedKey(), st.getExpireTime());
+                    } catch (Exception ignored) {
+                    }
+                }
+                c.setCycleStartTime(st.getCycleStartTime());
+                c.setCycleUseCount(st.getCycleUseCount());
+            }
+        } catch (Exception ignored) {
+            // 批量补全失败不影响列表主体展示
+        }
+    }
+
+    private static final java.util.Set<String> CARD_SEARCH_FIELDS = java.util.Set.of("card_key", "machine_code", "ip_address");
+    private static final java.util.Set<String> CARD_ID_FILTER_CONDITIONS = java.util.Set.of("expired", "used");
+
+    /**
+     * 卡密管理列表的服务端分页查询：只返回当页所需数据，不再像 {@link #getAllCards()} 那样一次性
+     * 把全部卡密传给前端。卡密量大（几千~几万张）时能显著降低网络传输体积与前端渲染压力。
+     * <p>
+     * cards（加密卡）与 simple_cards（简单卡）是两张独立的表，"all" 范围下无法用一条 SQL 直接
+     * LIMIT/OFFSET，这里各自取前 offset+pageSize 条后在内存归并排序再切页——页码越靠前代价越小，
+     * 深翻页时两表各自的取数量会变大，但仍远小于"每次都取全部"。
+     *
+     * @param page         页码，从 1 开始
+     * @param pageSize     每页条数
+     * @param storageScope all | encrypted | simple
+     * @param searchField  card_key | machine_code | ip_address
+     * @param keyword      模糊搜索关键字，空则不过滤
+     */
+    public Map<String, Object> getCardsPage(int page, int pageSize, String storageScope, String searchField, String keyword) {
+        int safePage = Math.max(1, page);
+        int safePageSize = Math.min(Math.max(1, pageSize), 200);
+        String field = CARD_SEARCH_FIELDS.contains(searchField) ? searchField : "card_key";
+        String kw = keyword == null ? "" : keyword.trim();
+
+        boolean includeEncrypted = !"simple".equalsIgnoreCase(storageScope);
+        boolean includeSimple = !"encrypted".equalsIgnoreCase(storageScope);
+
+        long total = 0L;
+        if (includeEncrypted) {
+            total += cardMapper.countByFilter(field, kw);
+        }
+        if (includeSimple) {
+            total += simpleCardMapper.countByFilter(field, kw);
+        }
+
+        int offset = (safePage - 1) * safePageSize;
+        int fetchLimit = offset + safePageSize;
+
+        List<Card> merged = new ArrayList<>();
+        if (includeEncrypted) {
+            List<Card> top = cardMapper.findTopByFilter(field, kw, fetchLimit);
+            enrichAdvancedTimeCardExpireFromStatus(top);
+            merged.addAll(top);
+        }
+        if (includeSimple) {
+            merged.addAll(simpleCardMapper.findTopByFilter(field, kw, fetchLimit));
+        }
+        merged.sort((a, b) -> {
+            if (a.getCreateTime() == null && b.getCreateTime() == null) return 0;
+            if (a.getCreateTime() == null) return 1;
+            if (b.getCreateTime() == null) return -1;
+            return b.getCreateTime().compareTo(a.getCreateTime());
+        });
+
+        List<Card> pageItems = offset >= merged.size()
+                ? new ArrayList<>()
+                : new ArrayList<>(merged.subList(offset, Math.min(offset + safePageSize, merged.size())));
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
+        result.put("data", pageItems);
+        result.put("total", total);
+        result.put("page", safePage);
+        result.put("pageSize", safePageSize);
+        result.put("totalPages", Math.max(1, (int) Math.ceil(total / (double) safePageSize)));
+        return result;
+    }
+
+    /**
+     * 跨分页批量勾选专用："选中已过期的" / "选中已使用的（含暂停/合并）" 这类操作在服务端分页后
+     * 前端只有当页数据，需要问后端要「命中当前筛选条件的全部 id」。只返回 id + storage_type，
+     * 不带其余字段，避免重蹈"传输过多数据"的覆辙。
+     *
+     * @param condition expired（时间卡且已到期，非永久）或 used（status != 0）
+     */
+    public List<Map<String, Object>> findIdsByFilter(String storageScope, String searchField, String keyword, String condition) {
+        String field = CARD_SEARCH_FIELDS.contains(searchField) ? searchField : "card_key";
+        String cond = CARD_ID_FILTER_CONDITIONS.contains(condition) ? condition : null;
+        boolean includeEncrypted = !"simple".equalsIgnoreCase(storageScope);
+        boolean includeSimple = !"encrypted".equalsIgnoreCase(storageScope);
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        if (includeEncrypted) {
+            for (Long id : cardMapper.findIdsByFilter(field, keyword, cond)) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", id);
+                m.put("storage_type", "encrypted");
+                results.add(m);
             }
         }
+        if (includeSimple) {
+            for (Long id : simpleCardMapper.findIdsByFilter(field, keyword, cond)) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("id", id);
+                m.put("storage_type", "simple");
+                results.add(m);
+            }
+        }
+        return results;
     }
 
     /**
@@ -858,6 +1162,7 @@ public class CardService {
                 keyLength, manualKeys, keyPrefix, "days");
     }
 
+    @Transactional
     public List<Card> createSimpleCards(int count, String cardType, int duration, int totalCount,
                                        String verifyMethod, int allowReverify,
                                        String creatorType, Long creatorId, String creatorName,
@@ -865,15 +1170,30 @@ public class CardService {
                                        int keyLength, List<String> manualKeys, String keyPrefix, String durationUnit) {
         return createSimpleCards(count, cardType, duration, totalCount, verifyMethod, allowReverify,
                 creatorType, creatorId, creatorName, apiKeyId, stackTimeIfSameMachine, allowSelfUnbind,
-                keyLength, manualKeys, keyPrefix, durationUnit, null, null, null);
+                keyLength, manualKeys, keyPrefix, durationUnit, null, null, null, null, null);
     }
 
+    @Transactional
     public List<Card> createSimpleCards(int count, String cardType, int duration, int totalCount,
                                        String verifyMethod, int allowReverify,
                                        String creatorType, Long creatorId, String creatorName,
                                        Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind,
                                        int keyLength, List<String> manualKeys, String keyPrefix, String durationUnit,
                                        Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount) {
+        return createSimpleCards(count, cardType, duration, totalCount, verifyMethod, allowReverify,
+                creatorType, creatorId, creatorName, apiKeyId, stackTimeIfSameMachine, allowSelfUnbind,
+                keyLength, manualKeys, keyPrefix, durationUnit, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount,
+                null, null);
+    }
+
+    @Transactional
+    public List<Card> createSimpleCards(int count, String cardType, int duration, int totalCount,
+                                       String verifyMethod, int allowReverify,
+                                       String creatorType, Long creatorId, String creatorName,
+                                       Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind,
+                                       int keyLength, List<String> manualKeys, String keyPrefix, String durationUnit,
+                                       Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount,
+                                       Integer singleDuration, Integer usesPerCycle) {
         if (keyLength < 4 || keyLength > 128) {
             throw new RuntimeException("卡密长度须在 4～128 之间");
         }
@@ -895,12 +1215,24 @@ public class CardService {
                 }
             }
         } else {
-            keysToCreate.addAll(generateSequentialSimpleKeys(count, keyLength, keyPrefix));
+            keysToCreate.addAll(generateGroupedRandomSimpleKeys(count, keyLength, keyPrefix));
         }
 
         String unit = normalizeDurationUnit(durationUnit);
-        if ("time".equals(cardType) && !isPermanentUnit(unit)) {
+        boolean isTimeCountCard = "time_count".equals(cardType);
+        if (("time".equals(cardType) || isTimeCountCard) && !isPermanentUnit(unit)) {
             validateDurationForUnit(duration, unit);
+        }
+        int effectiveSingleDuration = singleDuration != null ? singleDuration : 0;
+        int effectiveUsesPerCycle = usesPerCycle != null ? usesPerCycle : 0;
+        if (isTimeCountCard) {
+            if (isPermanentUnit(unit)) {
+                throw new RuntimeException("时间+次数卡不支持永久时长");
+            }
+            validateTimeCountRatio(duration, effectiveSingleDuration);
+            if (effectiveUsesPerCycle <= 0) {
+                throw new RuntimeException("单个时长内使用次数须为正整数");
+            }
         }
 
         List<Card> cards = new ArrayList<>();
@@ -916,8 +1248,8 @@ public class CardService {
             card.setCardType(cardType);
             card.setDuration(isPermanentUnit(unit) ? 0 : duration);
             card.setDurationUnit(unit);
-            card.setTotalCount(totalCount);
-            card.setRemainingCount(totalCount);
+            card.setTotalCount(isTimeCountCard ? 0 : totalCount);
+            card.setRemainingCount(isTimeCountCard ? 0 : totalCount);
             card.setStatus(0);
             card.setVerifyMethod(verifyMethod != null ? verifyMethod : "web");
             card.setEncryptionType("simple");
@@ -929,13 +1261,19 @@ public class CardService {
             card.setCreatorName(creatorName);
             card.setApiKeyId(apiKeyId);
             card.setStackTimeIfSameMachine(stackTimeIfSameMachine && "time".equals(cardType));
+            if (isTimeCountCard) {
+                card.setSingleDuration(effectiveSingleDuration);
+                card.setUsesPerCycle(effectiveUsesPerCycle);
+            }
             populateSelfUnbindSettings(card, allowSelfUnbind, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount);
             cards.add(card);
         }
         simpleCardMapper.batchInsert(cards);
+        evictAllCardsCache();
         return cards;
     }
 
+    @Transactional
     public List<Card> importSimpleCards(List<org.xxg.backend.backend.controller.CardController.ImportCardItem> items,
                                         String verifyMethod, int allowReverify,
                                         String creatorType, Long creatorId, String creatorName,
@@ -960,13 +1298,26 @@ public class CardService {
             }
             assertCardKeyGloballyUnique(key);
 
-            String cardType = item.getCardType() != null && "count".equalsIgnoreCase(item.getCardType().trim())
-                    ? "count" : "time";
+            String rawType = item.getCardType() != null ? item.getCardType().trim() : "";
+            String cardType = "count".equalsIgnoreCase(rawType) ? "count"
+                    : "time_count".equalsIgnoreCase(rawType) ? "time_count" : "time";
             String unit = normalizeDurationUnit(item.getDurationUnit());
             int duration = item.getDuration();
             int totalCount = item.getTotalCount();
+            int singleDuration = item.getSingleDuration();
+            int usesPerCycle = item.getUsesPerCycle();
 
-            if ("time".equals(cardType)) {
+            if ("time_count".equals(cardType)) {
+                if (isPermanentUnit(unit)) {
+                    throw new RuntimeException("时间+次数卡不支持永久时长: " + key);
+                }
+                validateDurationForUnit(duration, unit);
+                validateTimeCountRatio(duration, singleDuration);
+                if (usesPerCycle <= 0) {
+                    throw new RuntimeException("单个时长内使用次数须为正整数: " + key);
+                }
+                totalCount = 0;
+            } else if ("time".equals(cardType)) {
                 if (isPermanentUnit(unit)) {
                     duration = 0;
                 } else {
@@ -999,6 +1350,10 @@ public class CardService {
             card.setCreatorName(creatorName);
             card.setApiKeyId(apiKeyId);
             card.setStackTimeIfSameMachine(stackTimeIfSameMachine && "time".equals(cardType) && !isPermanentUnit(unit));
+            if ("time_count".equals(cardType)) {
+                card.setSingleDuration(singleDuration);
+                card.setUsesPerCycle(usesPerCycle);
+            }
             populateSelfUnbindSettings(card, allowSelfUnbind, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount);
             cards.add(card);
         }
@@ -1006,6 +1361,7 @@ public class CardService {
             throw new RuntimeException("没有有效的卡密");
         }
         simpleCardMapper.batchInsert(cards);
+        evictAllCardsCache();
         return cards;
     }
 
@@ -1027,6 +1383,7 @@ public class CardService {
         String cardHash = card.getEncryptedKey();
 
         Integer prevDuration = card.getDuration();
+        String prevDurationUnit = durationUnitOf(card);
         LocalDateTime prevExpire = card.getExpireTime();
         LocalDateTime prevUseTime = card.getUseTime();
 
@@ -1039,6 +1396,9 @@ public class CardService {
             }
         }
         if (body.containsKey("adjust_amount")) {
+            if ("time_count".equals(card.getCardType())) {
+                throw new RuntimeException("时间+次数卡不支持加时/扣时或加次/扣次，请直接调整总时长、单个时长或单周期次数");
+            }
             int adjustAmount = Integer.parseInt(body.get("adjust_amount").toString());
             String adjustUnit = body.get("adjust_unit") != null ? body.get("adjust_unit").toString() : "days";
             String adjustDirection = body.get("adjust_direction") != null
@@ -1061,9 +1421,27 @@ public class CardService {
                 }
             }
         }
-        if (body.containsKey("duration") && "time".equals(card.getCardType())
+        boolean isTimeCountCard = "time_count".equals(card.getCardType());
+        if (body.containsKey("duration") && (("time".equals(card.getCardType())) || isTimeCountCard)
                 && !isPermanentUnit(durationUnitOf(card))) {
             validateDurationForUnit(card.getDuration() != null ? card.getDuration() : 0, durationUnitOf(card));
+        }
+        if (body.containsKey("single_duration")) {
+            card.setSingleDuration(Integer.parseInt(body.get("single_duration").toString()));
+        }
+        if (body.containsKey("uses_per_cycle")) {
+            card.setUsesPerCycle(Integer.parseInt(body.get("uses_per_cycle").toString()));
+        }
+        if (isTimeCountCard) {
+            int checkDuration = card.getDuration() != null ? card.getDuration() : 0;
+            int checkSingleDuration = card.getSingleDuration() != null ? card.getSingleDuration() : 0;
+            if (body.containsKey("duration") || body.containsKey("single_duration")) {
+                validateTimeCountRatio(checkDuration, checkSingleDuration);
+            }
+            if (body.containsKey("uses_per_cycle")
+                    && (card.getUsesPerCycle() == null || card.getUsesPerCycle() <= 0)) {
+                throw new RuntimeException("单个时长内使用次数须为正整数");
+            }
         }
         if (body.containsKey("total_count")) {
             card.setTotalCount(Integer.parseInt(body.get("total_count").toString()));
@@ -1091,26 +1469,39 @@ public class CardService {
         }
 
         // 已激活（或已有到期时间）的时间卡：仅改 duration 时须重算到期时间，否则核销仍按旧 expire_time
-        if (body.containsKey("duration") && "time".equals(card.getCardType()) && !isPermanentUnit(durationUnitOf(card))) {
+        // 注意：duration 与 duration_unit（天/小时）可能被同时修改，必须以“激活锚点时间 + 新单位新时长”重算，
+        // 不能直接对新旧 duration 数值做差值叠加——旧值与新值单位不一致时，纯数值相减会得到错误的到期时间
+        // （例如原为 1 天 = 24 小时，改为 1 小时时，若按数值差 1-1=0 计算，到期时间完全不会缩短）。
+        boolean durationOrUnitChanged = body.containsKey("duration") || body.containsKey("duration_unit");
+        if (durationOrUnitChanged && ("time".equals(card.getCardType()) || isTimeCountCard)
+                && !isPermanentUnit(durationUnitOf(card))) {
             int newDur = card.getDuration() != null ? card.getDuration() : 0;
             String unit = durationUnitOf(card);
             if (newDur > 0 && (prevExpire != null || prevUseTime != null)) {
-                if (advanced) {
-                    if (prevExpire != null) {
-                        int baseDur = prevDuration != null ? prevDuration : 0;
-                        card.setExpireTime(addDuration(prevExpire, (long) newDur - baseDur, unit));
-                    }
-                } else {
-                    if (prevUseTime != null) {
-                        card.setExpireTime(addDuration(prevUseTime, newDur, unit));
-                    } else if (prevExpire != null) {
-                        int baseDur = prevDuration != null ? prevDuration : 0;
-                        card.setExpireTime(addDuration(prevExpire, (long) newDur - baseDur, unit));
-                    }
+                // 优先使用真实激活时间作为锚点：不受单位变化影响，最可靠
+                LocalDateTime anchor = prevUseTime;
+                if (anchor == null && prevExpire != null) {
+                    // 没有激活时间时，用“旧到期时间 - 旧单位旧时长”反推出激活锚点
+                    int baseDur = prevDuration != null ? prevDuration : 0;
+                    anchor = addDuration(prevExpire, -(long) baseDur, prevDurationUnit);
+                }
+                if (anchor != null) {
+                    card.setExpireTime(addDuration(anchor, newDur, unit));
                 }
                 if (advanced && cardHash != null && !cardHash.isEmpty() && card.getExpireTime() != null) {
                     cardStatusMapper.activateExpireTime(cardHash, card.getExpireTime());
                 }
+            }
+        }
+
+        // 时间+次数卡：总时长/单个时长发生变化后，旧的窗口起点与窗口已用次数不再有意义，
+        // 重置后让下一次核销按新配置重新起算窗口，避免残留旧窗口状态导致次数误判（拒绝或多放）。
+        if (isTimeCountCard && prevUseTime != null
+                && (body.containsKey("duration") || body.containsKey("duration_unit") || body.containsKey("single_duration"))) {
+            card.setCycleStartTime(null);
+            card.setCycleUseCount(0);
+            if (advanced && cardHash != null && !cardHash.isEmpty()) {
+                cardStatusMapper.updateCycle(cardHash, null, 0, LocalDateTime.now());
             }
         }
 
@@ -1202,19 +1593,47 @@ public class CardService {
         throw new RuntimeException("不支持的状态操作");
     }
 
-    private List<Card> createAdvancedCards(int count, int totalCount, int duration, int allowReverify, Long creatorId, String creatorType, String creatorName, Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit) {
-        return createAdvancedCards(count, totalCount, duration, allowReverify, creatorId, creatorType, creatorName, apiKeyId,
+    private List<Card> createAdvancedCards(int count, String cardType, int totalCount, int duration, int allowReverify, Long creatorId, String creatorType, String creatorName, Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit) {
+        return createAdvancedCards(count, cardType, totalCount, duration, allowReverify, creatorId, creatorType, creatorName, apiKeyId,
                 stackTimeIfSameMachine, allowSelfUnbind, durationUnit, null, null, null);
     }
 
-    private List<Card> createAdvancedCards(int count, int totalCount, int duration, int allowReverify, Long creatorId, String creatorType, String creatorName, Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit, Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount) {
+    private List<Card> createAdvancedCards(int count, String cardType, int totalCount, int duration, int allowReverify, Long creatorId, String creatorType, String creatorName, Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit, Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount) {
+        return createAdvancedCards(count, cardType, totalCount, duration, allowReverify, creatorId, creatorType, creatorName, apiKeyId,
+                stackTimeIfSameMachine, allowSelfUnbind, durationUnit, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount, null, null);
+    }
+
+    private List<Card> createAdvancedCards(int count, String cardType, int totalCount, int duration, int allowReverify, Long creatorId, String creatorType, String creatorName, Long apiKeyId, boolean stackTimeIfSameMachine, boolean allowSelfUnbind, String durationUnit, Boolean requireDeviceUnbind, Integer unbindCooldownHours, Integer unbindMaxCount, Integer singleDuration, Integer usesPerCycle) {
+        String normalizedCardType = "count".equalsIgnoreCase(cardType) ? "count"
+                : "time_count".equalsIgnoreCase(cardType) ? "time_count" : "time";
+        boolean isTimeCard = "time".equals(normalizedCardType);
+        boolean isTimeCountCard = "time_count".equals(normalizedCardType);
+        // 时间卡密/时间+次数卡密不按次数计费，统一归零，避免与次数卡密混淆
+        int effectiveTotalCount = (isTimeCard || isTimeCountCard) ? 0 : totalCount;
         String unit = normalizeDurationUnit(durationUnit);
-        if (duration > 0 && !isPermanentUnit(unit)) {
+        int effectiveSingleDuration = singleDuration != null ? singleDuration : 0;
+        int effectiveUsesPerCycle = usesPerCycle != null ? usesPerCycle : 0;
+        if (isTimeCountCard) {
+            if (isPermanentUnit(unit)) {
+                throw new RuntimeException("时间+次数卡不支持永久时长");
+            }
+            validateDurationForUnit(duration, unit);
+            validateTimeCountRatio(duration, effectiveSingleDuration);
+            if (effectiveUsesPerCycle <= 0) {
+                throw new RuntimeException("单个时长内使用次数须为正整数");
+            }
+        } else if (duration > 0 && !isPermanentUnit(unit)) {
             validateDurationForUnit(duration, unit);
         }
         int storeDuration = isPermanentUnit(unit) ? 0 : duration;
 
         List<Card> result = new ArrayList<>();
+        // 逐张卡密的 card_cipher / card_status 先收集到内存，循环结束后统一批量写入，
+        // 避免大批量生成时每张卡都单独往返 DB 两次（拖慢速度），也避免中途失败时
+        // 残留「已写入 card_cipher/card_status 但主表 cards 没有对应记录」的半成品数据
+        // ——那正是「后台查不到、核销又提示卡密不存在或伪造」的根源。
+        List<CardCipher> ciphersToInsert = new ArrayList<>();
+        List<CardStatus> statusesToInsert = new ArrayList<>();
         LocalDateTime now = LocalDateTime.now();
         
         try {
@@ -1232,7 +1651,7 @@ public class CardService {
                 } else {
                      payload.expireTime = now.plusYears(100).atZone(java.time.ZoneId.systemDefault()).toEpochSecond();
                 }
-                payload.totalCount = totalCount;
+                payload.totalCount = effectiveTotalCount;
                 payload.nonce = advancedCryptoUtil.generateNonce();
                 
                 String jsonPayload = objectMapper.writeValueAsString(payload);
@@ -1258,25 +1677,25 @@ public class CardService {
                 cipher.setSignData(signature);
                 cipher.setSalt("global"); // Using global pepper
                 cipher.setCreateTime(now);
-                cardCipherMapper.insert(cipher);
+                ciphersToInsert.add(cipher);
                 
                 CardStatus status = new CardStatus();
                 status.setCardHash(cardHash);
-                status.setRemainCount(totalCount);
-                status.setTotalCount(totalCount);
+                status.setRemainCount(effectiveTotalCount);
+                status.setTotalCount(effectiveTotalCount);
                 // 时间卡密不在创建时设置过期时间，而是在首次核销时按 duration 计算
                 status.setIsValid(1);
-                cardStatusMapper.insert(status);
+                statusesToInsert.add(status);
                 
                 // 7. Add to result AND insert into main cards table for UI compatibility
                 Card card = new Card();
                 card.setCardKey(finalKey);
                 card.setEncryptedKey(cardHash); // Store hash for reference
-                card.setCardType(totalCount > 0 ? "count" : "time"); 
+                card.setCardType(normalizedCardType);
                 card.setDuration(storeDuration);
                 card.setDurationUnit(unit);
-                card.setTotalCount(totalCount);
-                card.setRemainingCount(totalCount);
+                card.setTotalCount(effectiveTotalCount);
+                card.setRemainingCount(effectiveTotalCount);
                 card.setCreateTime(now);
                 card.setStatus(0);
                 card.setEncryptionType("advanced");
@@ -1286,14 +1705,27 @@ public class CardService {
                 card.setCreatorType(creatorType);
                 card.setCreatorName(creatorName);
                 card.setApiKeyId(apiKeyId);
-                card.setStackTimeIfSameMachine(stackTimeIfSameMachine && card.getCardType() != null && "time".equals(card.getCardType()));
+                card.setStackTimeIfSameMachine(stackTimeIfSameMachine && isTimeCard);
+                if (isTimeCountCard) {
+                    card.setSingleDuration(effectiveSingleDuration);
+                    card.setUsesPerCycle(effectiveUsesPerCycle);
+                }
                 populateSelfUnbindSettings(card, allowSelfUnbind, requireDeviceUnbind, unbindCooldownHours, unbindMaxCount);
                 
                 result.add(card);
             }
             
-            // Batch insert into main table
-            cardMapper.batchInsert(result);
+            // 三张表放进同一个「短事务」批量写入：只在这里临时借用一个数据库连接，耗时的加密/哈希
+            // 循环已经在上面用普通内存操作跑完，不会一直占着连接。任一步失败都会整体回滚，
+            // 不会残留「card_cipher/card_status 有记录但 cards 主表没有」的半成品数据
+            // （那正是「后台查不到、核销又提示卡密不存在或伪造」的根源）。
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            tx.executeWithoutResult(status -> {
+                cardCipherMapper.batchInsert(ciphersToInsert);
+                cardStatusMapper.batchInsert(statusesToInsert);
+                cardMapper.batchInsert(result);
+            });
+            evictAllCardsCache();
             
         } catch (Exception e) {
             throw new RuntimeException("Failed to create advanced cards: " + e.getMessage(), e);
@@ -1393,10 +1825,13 @@ public class CardService {
              * 从而跳过 remain_count 扣减 —— 剩 1 次时会永远显示 1 次且可重复核销。
              */
             boolean isTimeCard;
+            boolean isTimeCountCard;
             if (cardMetadata != null && cardMetadata.getCardType() != null && !cardMetadata.getCardType().isBlank()) {
-                isTimeCard = "time".equalsIgnoreCase(cardMetadata.getCardType());
+                isTimeCountCard = "time_count".equalsIgnoreCase(cardMetadata.getCardType());
+                isTimeCard = !isTimeCountCard && "time".equalsIgnoreCase(cardMetadata.getCardType());
             } else if (payload.totalCount != null && payload.totalCount > 0) {
                 isTimeCard = false;
+                isTimeCountCard = false;
             } else {
                 boolean heuristicTime =
                         statusRecord.getTotalCount() == null || statusRecord.getTotalCount() <= 0;
@@ -1406,16 +1841,17 @@ public class CardService {
                 heuristicTime &= cardMetadata == null || cardMetadata.getCardType() == null
                         || !"count".equalsIgnoreCase(cardMetadata.getCardType());
                 isTimeCard = heuristicTime;
+                isTimeCountCard = false;
             }
 
-            // 高级时间卡：不允许重复验证时，已激活则拒绝
+            // 高级时间卡：不允许重复验证时，已激活则拒绝（时间+次数卡按窗口次数控制，不受此限制）
             if (isTimeCard && cardMetadata != null
                     && cardMetadata.getAllowReverify() != null && cardMetadata.getAllowReverify() == 0
                     && statusRecord.getLastUseTime() != null) {
                 throw new RuntimeException("该卡密不允许重复验证，验证次数已达上限(1次)");
             }
 
-            if (statusRecord.getRemainCount() <= 0 && !isTimeCard) {
+            if (statusRecord.getRemainCount() <= 0 && !isTimeCard && !isTimeCountCard) {
                 throw new RuntimeException("卡密次数已用尽");
             }
             
@@ -1438,7 +1874,7 @@ public class CardService {
                     throw new RuntimeException("该卡密已用于续期合并，无法再次使用");
                 }
 
-                if (statusRecord.getRemainCount() <= 0 && !isTimeCard) {
+                if (statusRecord.getRemainCount() <= 0 && !isTimeCard && !isTimeCountCard) {
                     throw new RuntimeException("卡密次数已用尽");
                 }
 
@@ -1448,6 +1884,8 @@ public class CardService {
 
                 int newCount = statusRecord.getRemainCount();
                 LocalDateTime activatedExpire = statusRecord.getExpireTime();
+                LocalDateTime resultCycleStart = statusRecord.getCycleStartTime();
+                int resultCycleUseCount = statusRecord.getCycleUseCount() != null ? statusRecord.getCycleUseCount() : 0;
 
                 int quotaTotal = 0;
                 if (cardMetadata != null && cardMetadata.getTotalCount() != null && cardMetadata.getTotalCount() > 0) {
@@ -1491,12 +1929,50 @@ public class CardService {
                     }
                 }
 
-                if (!isTimeCard) {
+                if (!isTimeCard && !isTimeCountCard) {
                     newCount = newCount - 1;
                     cardStatusMapper.updateUsage(cardHash, newCount, nowInner);
                     if (quotaTotal > 0
                             && (statusRecord.getTotalCount() == null || statusRecord.getTotalCount() <= 0)) {
                         cardStatusMapper.updateQuota(cardHash, newCount, quotaTotal);
+                    }
+                    recordMachineSpecRedemptionIfNeeded(apiKeyEntity, machineCode, cardMetadata);
+                } else if (isTimeCountCard) {
+                    String tcUnit = cardMetadata != null ? durationUnitOf(cardMetadata) : "days";
+                    int singleDuration = cardMetadata != null && cardMetadata.getSingleDuration() != null
+                            ? cardMetadata.getSingleDuration() : 0;
+                    int usesPerCycle = cardMetadata != null && cardMetadata.getUsesPerCycle() != null
+                            ? cardMetadata.getUsesPerCycle() : 0;
+                    if (activatedExpire == null && cardMetadata != null) {
+                        // 首次激活：开启总时长与第一个使用窗口（本次调用计入窗口第 1 次）
+                        if (cardMetadata.getDuration() != null && cardMetadata.getDuration() > 0) {
+                            activatedExpire = addDuration(nowInner, cardMetadata.getDuration(), tcUnit);
+                            cardStatusMapper.activateExpireTime(cardHash, activatedExpire);
+                        }
+                        resultCycleStart = nowInner;
+                        resultCycleUseCount = 1;
+                        cardStatusMapper.updateCycle(cardHash, resultCycleStart, resultCycleUseCount, nowInner);
+                    } else {
+                        // 后续核销：固定窗口锚点 = 到期时间回退总时长（避免依赖会被覆盖的 cards.use_time）
+                        int totalDuration = cardMetadata != null && cardMetadata.getDuration() != null
+                                ? cardMetadata.getDuration() : 0;
+                        LocalDateTime anchor = activatedExpire != null
+                                ? addDuration(activatedExpire, -(long) totalDuration, tcUnit) : null;
+                        CycleWindow window = resolveCycleWindow(anchor, tcUnit, singleDuration,
+                                statusRecord.getCycleStartTime(), nowInner);
+                        if (window != null && usesPerCycle > 0) {
+                            int currentCycleCount = window.isNewWindow
+                                    ? 0
+                                    : (statusRecord.getCycleUseCount() != null ? statusRecord.getCycleUseCount() : 0);
+                            if (currentCycleCount >= usesPerCycle) {
+                                throw new RuntimeException("本时段使用次数已用尽，请等待下一时段");
+                            }
+                            resultCycleStart = window.windowStart;
+                            resultCycleUseCount = currentCycleCount + 1;
+                            cardStatusMapper.updateCycle(cardHash, resultCycleStart, resultCycleUseCount, nowInner);
+                        } else {
+                            cardStatusMapper.updateUsage(cardHash, newCount, nowInner);
+                        }
                     }
                     recordMachineSpecRedemptionIfNeeded(apiKeyEntity, machineCode, cardMetadata);
                 } else {
@@ -1529,19 +2005,28 @@ public class CardService {
                 card.setTotalCount(totalForCard);
                 card.setMachineCode(boundMachineCode);
 
-                if (isTimeCard) {
+                if (isTimeCard || isTimeCountCard) {
                     card.setStatus(1);
                     card.setExpireTime(activatedExpire);
                 } else {
                     card.setStatus(newCount <= 0 ? 1 : (quotaTotal > 0 && newCount < quotaTotal ? 1 : 0));
                 }
 
-                card.setCardType(isTimeCard ? "time" : "count");
+                card.setCardType(isTimeCard ? "time" : (isTimeCountCard ? "time_count" : "count"));
                 card.setUseTime(nowInner);
+                if (isTimeCountCard) {
+                    card.setCycleStartTime(resultCycleStart);
+                    card.setCycleUseCount(resultCycleUseCount);
+                }
 
                 try {
-                    LocalDateTime syncExpire = isTimeCard ? activatedExpire : null;
-                    cardMapper.updateUsageByHash(cardHash, nowInner, card.getStatus(), newCount, syncExpire, boundMachineCode);
+                    LocalDateTime syncExpire = (isTimeCard || isTimeCountCard) ? activatedExpire : null;
+                    if (isTimeCountCard) {
+                        cardMapper.updateUsageByHash(cardHash, nowInner, card.getStatus(), newCount, syncExpire, boundMachineCode,
+                                resultCycleStart, resultCycleUseCount);
+                    } else {
+                        cardMapper.updateUsageByHash(cardHash, nowInner, card.getStatus(), newCount, syncExpire, boundMachineCode);
+                    }
                 } catch (Exception ex) {
                     ex.printStackTrace();
                 }
@@ -1751,6 +2236,12 @@ public class CardService {
         int skipped = 0;
         for (Card card : cards) {
             if (Integer.valueOf(4).equals(card.getStatus())) {
+                skipped++;
+                continue;
+            }
+            if ("time_count".equals(card.getCardType())) {
+                // 时间+次数卡的时长/次数由总时长、单个时长、单周期次数三个字段共同决定，
+                // 批量加时/扣时会破坏固定窗口锚点，统一跳过，需在编辑弹窗单独调整。
                 skipped++;
                 continue;
             }
@@ -2120,39 +2611,45 @@ public class CardService {
         return totalSeconds + " 秒";
     }
 
+    /** 简单卡密随机字符集：大写字母 + 数字，剔除易混淆字符 I/O/0/1 */
     private static final String SIMPLE_KEY_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final int SIMPLE_KEY_GROUP_SIZE = 4;
 
     /**
-     * 按前缀 + 递增数字生成简单卡密，本批次内不重复，且不与 cards / simple_cards 已有卡密冲突。
+     * 生成「4-4-4-4」分组式随机简单卡密（大写字母+数字，形如 XXXX-XXXX-XXXX-XXXX）。
+     * 若指定前缀，前缀作为独立的首个分组，其余部分按 4 字符分组随机生成；
+     * 本批次内不重复，且不与 cards / simple_cards 已有卡密冲突。
      */
-    private List<String> generateSequentialSimpleKeys(int count, int keyLength, String keyPrefix) {
+    private List<String> generateGroupedRandomSimpleKeys(int count, int keyLength, String keyPrefix) {
         if (count <= 0) {
             return List.of();
         }
-        String prefix = keyPrefix == null ? "" : keyPrefix.trim();
+        String prefix = keyPrefix == null ? "" : keyPrefix.trim().toUpperCase();
         if (prefix.length() >= keyLength) {
             throw new RuntimeException("前缀长度不能大于等于卡密总长度");
         }
-        int suffixLen = keyLength - prefix.length();
-        long start = Math.max(
-                simpleCardMapper.maxNumericSuffixForPrefix(prefix, keyLength),
-                cardMapper.maxNumericSuffixForPrefix(prefix, keyLength)
-        ) + 1;
+        int randomLen = keyLength - prefix.length();
+        int randomGroups = (randomLen + SIMPLE_KEY_GROUP_SIZE - 1) / SIMPLE_KEY_GROUP_SIZE;
+        int dashCount = (prefix.isEmpty() ? 0 : 1) + Math.max(randomGroups - 1, 0);
+        if (keyLength + dashCount > 128) {
+            throw new RuntimeException("卡密长度过长（加上分组符号后将超过 128 字符上限），请减小卡密长度或前缀长度");
+        }
+        java.security.SecureRandom random = new java.security.SecureRandom();
 
         List<String> keys = new ArrayList<>(count);
         java.util.Set<String> batch = new java.util.HashSet<>();
-        long n = start;
         int guard = 0;
         while (keys.size() < count) {
-            if (++guard > count * 1000L) {
-                throw new RuntimeException("无法生成足够数量的唯一卡密，请增大卡密长度或调整前缀");
+            if (++guard > count * 2000L) {
+                throw new RuntimeException("无法生成足够数量的唯一卡密，请更换前缀或稍后重试");
             }
-            String suffix = String.format("%0" + suffixLen + "d", n);
-            if (suffix.length() > suffixLen) {
-                throw new RuntimeException("序号已超出当前卡密长度可容纳范围，请增大长度或缩短前缀");
+            StringBuilder randomPart = new StringBuilder(randomLen);
+            for (int i = 0; i < randomLen; i++) {
+                randomPart.append(SIMPLE_KEY_CHARS.charAt(random.nextInt(SIMPLE_KEY_CHARS.length())));
             }
-            String key = prefix + suffix;
-            n++;
+            String key = prefix.isEmpty()
+                    ? groupWithDashes(randomPart.toString(), SIMPLE_KEY_GROUP_SIZE)
+                    : prefix + "-" + groupWithDashes(randomPart.toString(), SIMPLE_KEY_GROUP_SIZE);
             if (!batch.add(key)) {
                 continue;
             }
@@ -2164,11 +2661,13 @@ public class CardService {
         return keys;
     }
 
-    private String generateSimpleCardKey(int length) {
-        java.security.SecureRandom random = new java.security.SecureRandom();
-        StringBuilder sb = new StringBuilder(length);
-        for (int i = 0; i < length; i++) {
-            sb.append(SIMPLE_KEY_CHARS.charAt(random.nextInt(SIMPLE_KEY_CHARS.length())));
+    private static String groupWithDashes(String raw, int groupSize) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            if (i > 0 && i % groupSize == 0) {
+                sb.append('-');
+            }
+            sb.append(raw.charAt(i));
         }
         return sb.toString();
     }

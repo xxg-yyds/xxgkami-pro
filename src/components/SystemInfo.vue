@@ -35,6 +35,20 @@
         </el-descriptions>
       </el-card>
 
+      <el-card class="info-card license-info-card">
+        <template #header>
+          <div class="card-header">
+            <span>产品授权</span>
+          </div>
+        </template>
+        <LicenseVerifyPanel
+          :required="false"
+          :allow-skip="true"
+          @verified="onLicenseUpdated"
+          @unbound="onLicenseUpdated"
+        />
+      </el-card>
+
       <el-card class="info-card">
         <template #header>
           <div class="card-header">
@@ -169,7 +183,7 @@
       </ol>
     </el-dialog>
 
-    <!-- 更新时间轴 -->
+    <!-- 更新时间轴：网页版 / 桌面版分列两侧 -->
     <div class="timeline-section">
       <el-card>
         <template #header>
@@ -177,138 +191,180 @@
             <span>版本历程</span>
           </div>
         </template>
-        <el-timeline>
-          <el-timeline-item timestamp="2026-07-04" placement="top" type="primary" size="large">
-            <el-card>
-              <h4>v1.0.8 版本更新</h4>
-              <p>1. 新增自助解绑「原设备解绑」：开启后解绑须传入与原绑定一致的设备码；支持解绑冷却间隔与解绑次数上限（每张卡可单独配置）</p>
-              <p>2. 新增多管理员与权限管理：超级管理员可添加子管理员并分配功能权限；导航与页面按权限显隐</p>
-              <p>3. 新增操作日志：记录登录、卡密操作、管理员变更等，管理后台可分页查询</p>
-              <p>4. 新增卡密 Excel 导入：支持下载示例模板，可指定类型、时长或次数批量导入</p>
-              <p>5. 时间卡密新增「永久卡密」选项，列表与详情显示为「永久」</p>
-              <p>6. 美化添加管理员页面 UI，优化权限选择交互样式</p>
-              <p>7. 新增「API 开放中心」独立页面：接口文档从 API 管理页迁出，各板块独立分页展示（非锚点翻页）</p>
-              <p>8. API 开放中心文档中文化；新增 activate（开通授权）、unbind_device（解绑设备）、create_cards、create_api_key、health/ping 等开放平台接口文档与多语言示例</p>
-              <p>9. 新增开放平台 Token：API 开放中心可创建 Token（明文仅展示一次、可复制）；服务端仅存 SHA-256 哈希；每人最多 5 个，删除后立即失效</p>
-              <p>10. create_cards、create_api_key 接口改为须携带开放平台 Token（Authorization / X-Open-Token / open_token 参数）</p>
-              <p>11. 概览页顶部新增服务器物理位置：自动探测公网/内网 IP，支持国内（太平洋 IP 库）与国外（ipwho.is）双源查询；各区域独立异步加载互不阻塞</p>
-              <p>12. 系统信息页新增「共创使用者」名单：按 Bug 反馈贡献次数排序，默认展示前三，点击可查看完整弹窗名单</p>
-              <p>13. 新增 Electron 桌面版：支持 build:electron:safe 打包为 Windows NSIS 安装程序（XXG-KAMI-PRO-Setup-x.x.x.exe）</p>
-              <p>14. Electron 内置前端 dist 与后端 JAR（resources/runtime），无需从 Git 拉取即可离线运行</p>
-              <p>15. Electron 启动流程：首次不自动启动服务；先检测 Java 20+ 与 MySQL 8.0+，通过后点击「下一步」再启动前后端</p>
-              <p>16. Electron 环境页新增 MySQL 连接配置与在线检测（密码失焦自动测试），配置持久化到用户数据目录</p>
-              <p>17. Electron 启动进度弹窗：分步展示 HTML 前端加载、Java 后端启动、API 健康检查，附带日志与命令输出</p>
-              <p>18. Electron 8080 端口冲突检测：显示占用进程 PID，支持「一键清除并重新启动」；修复终端与程序重复启动导致的端口占用</p>
-              <p>19. Electron 前端改为 HTTP 静态服务（127.0.0.1:5174），便于云桌面端口映射与公网访问</p>
-              <p>20. Electron 前端在独立 CMD 终端启动（标题 XXG-KAMI Frontend），与后端终端并列显示日志</p>
-              <p>21. Electron 安装包使用自定义 icon.ico；build:electron:safe 输出至 xxgkami-electron-release 目录</p>
-              <p>22. Electron 首次配置完成后写入标记文件，再次启动跳过环境检测页并静默拉起后端</p>
-              <p>23. 新增开放平台全局 AES-256-CBC 加解密：入参/出参独立开关，可单独启用或组合使用</p>
-              <p>24. 入参加密：业务参数 JSON 加密后放入 encrypted_payload；出参加密：响应包装为 response_encrypted + encrypted_payload</p>
-              <p>25. API 开放中心新增「参数加密」配置：展示 Key/IV/算法规范，美化双开关 UI，并提供 JS/Java/Python 加解密对接文档</p>
-              <p>26. 修复 Electron 桌面版「检查更新」Failed to fetch；新增 electron/npm 国内镜像加速打包</p>
-              <p>27. 桌面版启动顺序优化：后端就绪后再确认前端 HTTP；8080 端口检测改用 netstat/tasklist/taskkill</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-06-04" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.7 版本更新</h4>
-              <p>1. 新增在线更新：系统信息页可一键更新；自动探测后端 JAR 与前端 dist 路径，支持手动修改确认后下载 Release 制品并替换，完成后自动重启后端</p>
-              <p>2. version.json 新增 releaseDownloads（Gitee/GitHub 各含 dist.zip 与 backend JAR 下载地址，支持 {version} 占位符）</p>
-              <p>3. 检查更新优化：并行 ping gitee.com 与 github.com，优先使用先连通的通道拉取 version.json，并提示所用通道</p>
-              <p>4. 首次安装向导完善：检测 kami 库是否存在 admins 表；无 admins 视为未初始化业务库，自动执行全新导入（跳过「覆盖/智能更新」策略页）</p>
-              <p>5. 首次安装向导：选 MySQL 5.6 时由 kami.sql 自动转译为 5.6 兼容脚本并显示转译进度，无需单独维护 kami_mysql56.sql</p>
-              <p>6. 种子 SQL 内嵌 JAR：打包时纳入 databaes/kami.sql，部署仅上传 JAR 亦可安装；支持解压到 data/.xxgkami-seed 及自定义 seed-sql-override</p>
-              <p>7. 安装/升级标记：以 data/.xxgkami-setup.complete 与 admins 表共同判定业务库就绪；未完成前跳过业务 JDBC 探测与 ApiKey 等初始化，避免空库报错</p>
-              <p>8. Spring Session：使用 spring_session 表名，启动时初始化会话表；修复 SPRING_SESSION 相关启动与清理错误</p>
-              <p>9. 新版升级检测：业务库就绪后按 data/.xxgkami-version.json 与远程版本比对，支持智能合并更新与版本升级向导</p>
-              <p>10. 引导页与加载页 UI：logo 蒙版渐隐背景；系统初始化向导支持版本升级模式与 5.6 SQL 转译进度展示</p>
-              <p>11. 卡密管理列表：缩短卡密列显示宽度；新增 IP 列（有 ip_address 显示 IP，否则显示「未绑定」）</p>
-              <p>12. 修复 MySQL 5.6 转译时 replaceAll「${1}」触发 Java 命名捕获组告警，改为安全替换逻辑</p>
-              <p>13. 修复宝塔等仅部署 JAR 环境提示「未找到 databaes/kami.sql」导致安装卡在 0% 的问题</p>
-              <p>14. 修复首次启动 Spring Session 等自动建表导致向导误报「库已存在需覆盖/合并」的问题</p>
-              <p>15. 远程 version.json Gitee 源地址调整为 xiaoxiaoguai-yyds/xxgkami-pro，与 Release 下载仓库一致</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-05-06" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.6 版本更新</h4>
-              <p>1. 新增 API 密钥管理页「代码实例」入口（位于「接口文档」左侧），便于快速查阅核销接口调用方式</p>
-              <p>2. 新增核销接口多语言示例弹窗：覆盖 Shell（cURL/Wget/HTTPie 等）、PowerShell、Node.js、浏览器/JavaScript、HTML、Vue 3、Python、PHP、Go、Java、C#、Ruby、Kotlin、Dart、Rust、Swift 等常见语言与工具</p>
-              <p>3. 示例数据独立维护于 apiUseCardCodeExamples.js，弹窗内支持左侧切换语言、一键复制源码</p>
-              <p>4. 集成 highlight.js（GitHub Dark 主题），各语言代码块支持语法高亮；展示当前环境 API 根路径参考，便于替换示例中的 BASE_URL</p>
-              <p>5. 卡密管理：支持按设备码/机器码查找对应卡密；导出支持筛选「未使用」「已使用」</p>
-              <p>6. 时间卡规则：新增「叠加 / 单张」模式——单张为现行逻辑（以激活时刻起算到期）；叠加模式下同一设备续充时间卡时，将新卡时长累加到当前生效授权的到期时间（原到期时间 + 新卡含时），实现无缝续期；参与叠加的卡密标记为已使用（叠加）或已合并；不同面额仅叠加时长数值、不改写套餐类型；修正原同机多张时间卡「后者覆盖前者剩余时长、每次均以当前时间重新起算」及多记录并行不合理倒计时等问题</p>
-              <p>7. 一机一码增强：卡密在首台设备绑定且为已使用后，其它机器码无法再通过该卡核销，补全跨机校验与防重复滥用</p>
-              <p>8. API 密钥能力：支持按密钥配置「同一机器码对指定卡密类型仅可成功核销一次」（例如每台机仅一次 1 天体验卡）</p>
-              <p>9. 用户首页：支持用户自行解绑已绑定的机器码（无需仅依赖管理员后台）</p>
-              <p>10. 管理后台：顶部导航栏布局与交互重做，提升入口清晰度与操作效率</p>
-              <p>11. 修正部分示例片段（如 Go JSON 请求体、C# HttpClient 调用等），保证可对照使用</p>
-              <p>12. 修复次数卡剩余最后一次无法正常扣减、次数无法归零的问题</p>
-              <p>13. 修复已激活时间卡在后台修改时长不生效的问题</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-04-08" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.5 版本更新</h4>
-              <p>1. 新增一机一码功能：卡密首次核销时自动绑定机器码，后续验证必须匹配</p>
-              <p>2. 新增机器码管理：卡密列表展示机器码列，编辑弹窗支持重置机器码</p>
-              <p>3. 新增时间卡密实时倒计时：管理端按秒刷新显示剩余时间</p>
-              <p>4. 新增卡密启用/暂停功能：已使用卡密被暂停后提示"卡密被停止使用"</p>
-              <p>5. 新增重复验证控制：时间卡密支持开启/关闭重复验证，关闭后仅允许验证一次</p>
-              <p>6. 新增批量创建进度条：大量创建卡密时逐条创建，实时显示进度</p>
-              <p>7. 优化登录页 UI：管理员与用户登录页采用不同主题，管理员页新增返回入口</p>
-              <p>8. 优化自定义接口：输入/输出参数新增机器码变量，新增机器码不匹配/重复验证拒绝状态码</p>
-              <p>9. 修复高级时间卡密激活后管理端显示"未激活"的问题</p>
-              <p>10. 修复新创建卡密立即开始倒计时的问题（改为首次核销后才计时）</p>
-              <p>11. 修复卡密导出时间卡到期时间为空的问题</p>
-              <p>12. 修复 API 管理无法分配用户的问题</p>
-              <p>13. 修复 CORS 不支持 PATCH 方法的问题</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-03-05" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.4 版本更新</h4>
-              <p>1. 修复次数卡密在设置过期时间后被误识别为时间卡密的问题</p>
-              <p>2. 优化卡密验证核心逻辑，优先根据总次数判断卡密类型</p>
-              <p>3. 修复部分已知后端逻辑问题，提升系统稳定性</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-02-13" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.3 版本更新</h4>
-              <p>1. 全面优化移动端 UI 体验，重构用户管理页面为响应式卡片布局</p>
-              <p>2. 修复移动端侧边栏菜单无法展开的问题，优化首页导航栏显示</p>
-              <p>3. API 接口自定义返回配置新增“卡密状态”字段支持</p>
-              <p>4. 优化管理后台顶部导航栏，移除冗余的消息通知入口</p>
-              <p>5. 修复部分已知 UI 溢出和布局错位问题</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-02-09" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.2 版本更新</h4>
-              <p>1. 修复用户注册时因邮件配置缺失导致的 500 错误，优化异常处理逻辑</p>
-              <p>2. 升级 xxgkami 命令行工具，新增数据库智能增量更新功能</p>
-              <p>3. 优化系统安装脚本，提升部署体验</p>
-              <p>4. 修复部分已知的小问题</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-01-30" placement="top" size="large">
-            <el-card>
-              <h4>v1.0.1 版本更新</h4>
-              <p>1. 完善管理员账号密码加密逻辑，数据库存储由明文全面升级为 BCrypt 加密</p>
-              <p>2. 新增系统信息页面，支持查看版本信息、开源协议及开发团队</p>
-              <p>3. 新增在线检查更新功能，提供国内/海外一键更新脚本</p>
-              <p>4. 优化前端导航栏布局，提升用户体验</p>
-            </el-card>
-          </el-timeline-item>
-          <el-timeline-item timestamp="2026-01-17" placement="top">
-            <el-card>
-              <h4>v1.0.0 正式发布</h4>
-              <p>小小怪卡密验证系统 1.0 正式发布</p>
-            </el-card>
-          </el-timeline-item>
-        </el-timeline>
+        <div class="timeline-split">
+          <!-- 左侧：网页版 -->
+          <div class="timeline-column timeline-column--web">
+            <div class="timeline-column-header">
+              <span class="timeline-badge timeline-badge--web">网页版</span>
+              <span class="timeline-column-sub">Web · 当前 {{ currentVersion }}</span>
+            </div>
+            <el-timeline>
+              <el-timeline-item timestamp="2026-08-06" placement="top" type="primary" size="large">
+                <el-card class="timeline-card--web">
+                  <h4>v1.0.9 版本更新</h4>
+                  <p>1. 新增「时间+次数」卡密类型：可设置总时长、单次可用时长与每个时段内的使用次数</p>
+                  <p>2. 卡密列表全面提速：数量再多也能快速打开、快速核销，不再卡顿</p>
+                  <p>3. 修复卡密数量较多时偶发的「卡密消失、核销异常」问题</p>
+                  <p>4. 修复个别时间卡编辑或续期后到期时间不准确的问题</p>
+                  <p>5. 新增后台公告功能：支持编辑公告内容（含图片、Markdown），可自定义展示格式</p>
+                  <p>6. 登录页支持「记住密码」；忘记密码提示补充邮箱配置说明</p>
+                  <p>7. 管理员登录过期后会自动提示并跳转登录页，不再无响应卡死</p>
+                  <p>8. 后台运行日志自动分卷清理，不再占满服务器磁盘</p>
+                  <p>9. 概览页「服务器状态监控」界面精简优化，操作更清爽</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-07-04" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.8 版本更新</h4>
+                  <p>1. 新增自助解绑「原设备解绑」：开启后解绑须传入与原绑定一致的设备码；支持解绑冷却间隔与解绑次数上限（每张卡可单独配置）</p>
+                  <p>2. 新增多管理员与权限管理：超级管理员可添加子管理员并分配功能权限；导航与页面按权限显隐</p>
+                  <p>3. 新增操作日志：记录登录、卡密操作、管理员变更等，管理后台可分页查询</p>
+                  <p>4. 新增卡密 Excel 导入：支持下载示例模板，可指定类型、时长或次数批量导入</p>
+                  <p>5. 时间卡密新增「永久卡密」选项，列表与详情显示为「永久」</p>
+                  <p>6. 美化添加管理员页面 UI，优化权限选择交互样式</p>
+                  <p>7. 新增「API 开放中心」独立页面：接口文档从 API 管理页迁出，各板块独立分页展示（非锚点翻页）</p>
+                  <p>8. API 开放中心文档中文化；新增 activate（开通授权）、unbind_device（解绑设备）、create_cards、create_api_key、health/ping 等开放平台接口文档与多语言示例</p>
+                  <p>9. 新增开放平台 Token：API 开放中心可创建 Token（明文仅展示一次、可复制）；服务端仅存 SHA-256 哈希；每人最多 5 个，删除后立即失效</p>
+                  <p>10. create_cards、create_api_key 接口改为须携带开放平台 Token（Authorization / X-Open-Token / open_token 参数）</p>
+                  <p>11. 概览页顶部新增服务器物理位置：自动探测公网/内网 IP，支持国内（太平洋 IP 库）与国外（ipwho.is）双源查询；各区域独立异步加载互不阻塞</p>
+                  <p>12. 系统信息页新增「共创使用者」名单：按 Bug 反馈贡献次数排序，默认展示前三，点击可查看完整弹窗名单</p>
+                  <p>13. 新增开放平台全局 AES-256-CBC 加解密：入参/出参独立开关，可单独启用或组合使用</p>
+                  <p>14. 入参加密：业务参数 JSON 加密后放入 encrypted_payload；出参加密：响应包装为 response_encrypted + encrypted_payload</p>
+                  <p>15. API 开放中心新增「参数加密」配置：展示 Key/IV/算法规范，美化双开关 UI，并提供 JS/Java/Python 加解密对接文档</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-06-04" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.7 版本更新</h4>
+                  <p>1. 新增在线更新：系统信息页可一键更新；自动探测后端 JAR 与前端 dist 路径，支持手动修改确认后下载 Release 制品并替换，完成后自动重启后端</p>
+                  <p>2. version.json 新增 releaseDownloads（Gitee/GitHub 各含 dist.zip 与 backend JAR 下载地址，支持 {version} 占位符）</p>
+                  <p>3. 检查更新优化：并行 ping gitee.com 与 github.com，优先使用先连通的通道拉取 version.json，并提示所用通道</p>
+                  <p>4. 首次安装向导完善：检测 kami 库是否存在 admins 表；无 admins 视为未初始化业务库，自动执行全新导入（跳过「覆盖/智能更新」策略页）</p>
+                  <p>5. 首次安装向导：选 MySQL 5.6 时由 kami.sql 自动转译为 5.6 兼容脚本并显示转译进度，无需单独维护 kami_mysql56.sql</p>
+                  <p>6. 种子 SQL 内嵌 JAR：打包时纳入 databaes/kami.sql，部署仅上传 JAR 亦可安装；支持解压到 data/.xxgkami-seed 及自定义 seed-sql-override</p>
+                  <p>7. 安装/升级标记：以 data/.xxgkami-setup.complete 与 admins 表共同判定业务库就绪；未完成前跳过业务 JDBC 探测与 ApiKey 等初始化，避免空库报错</p>
+                  <p>8. Spring Session：使用 spring_session 表名，启动时初始化会话表；修复 SPRING_SESSION 相关启动与清理错误</p>
+                  <p>9. 新版升级检测：业务库就绪后按 data/.xxgkami-version.json 与远程版本比对，支持智能合并更新与版本升级向导</p>
+                  <p>10. 引导页与加载页 UI：logo 蒙版渐隐背景；系统初始化向导支持版本升级模式与 5.6 SQL 转译进度展示</p>
+                  <p>11. 卡密管理列表：缩短卡密列显示宽度；新增 IP 列（有 ip_address 显示 IP，否则显示「未绑定」）</p>
+                  <p>12. 修复 MySQL 5.6 转译时 replaceAll「${1}」触发 Java 命名捕获组告警，改为安全替换逻辑</p>
+                  <p>13. 修复宝塔等仅部署 JAR 环境提示「未找到 databaes/kami.sql」导致安装卡在 0% 的问题</p>
+                  <p>14. 修复首次启动 Spring Session 等自动建表导致向导误报「库已存在需覆盖/合并」的问题</p>
+                  <p>15. 远程 version.json Gitee 源地址调整为 xiaoxiaoguai-yyds/xxgkami-pro，与 Release 下载仓库一致</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-05-06" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.6 版本更新</h4>
+                  <p>1. 新增 API 密钥管理页「代码实例」入口（位于「接口文档」左侧），便于快速查阅核销接口调用方式</p>
+                  <p>2. 新增核销接口多语言示例弹窗：覆盖 Shell（cURL/Wget/HTTPie 等）、PowerShell、Node.js、浏览器/JavaScript、HTML、Vue 3、Python、PHP、Go、Java、C#、Ruby、Kotlin、Dart、Rust、Swift 等常见语言与工具</p>
+                  <p>3. 示例数据独立维护于 apiUseCardCodeExamples.js，弹窗内支持左侧切换语言、一键复制源码</p>
+                  <p>4. 集成 highlight.js（GitHub Dark 主题），各语言代码块支持语法高亮；展示当前环境 API 根路径参考，便于替换示例中的 BASE_URL</p>
+                  <p>5. 卡密管理：支持按设备码/机器码查找对应卡密；导出支持筛选「未使用」「已使用」</p>
+                  <p>6. 时间卡规则：新增「叠加 / 单张」模式——单张为现行逻辑（以激活时刻起算到期）；叠加模式下同一设备续充时间卡时，将新卡时长累加到当前生效授权的到期时间（原到期时间 + 新卡含时），实现无缝续期；参与叠加的卡密标记为已使用（叠加）或已合并；不同面额仅叠加时长数值、不改写套餐类型；修正原同机多张时间卡「后者覆盖前者剩余时长、每次均以当前时间重新起算」及多记录并行不合理倒计时等问题</p>
+                  <p>7. 一机一码增强：卡密在首台设备绑定且为已使用后，其它机器码无法再通过该卡核销，补全跨机校验与防重复滥用</p>
+                  <p>8. API 密钥能力：支持按密钥配置「同一机器码对指定卡密类型仅可成功核销一次」（例如每台机仅一次 1 天体验卡）</p>
+                  <p>9. 用户首页：支持用户自行解绑已绑定的机器码（无需仅依赖管理员后台）</p>
+                  <p>10. 管理后台：顶部导航栏布局与交互重做，提升入口清晰度与操作效率</p>
+                  <p>11. 修正部分示例片段（如 Go JSON 请求体、C# HttpClient 调用等），保证可对照使用</p>
+                  <p>12. 修复次数卡剩余最后一次无法正常扣减、次数无法归零的问题</p>
+                  <p>13. 修复已激活时间卡在后台修改时长不生效的问题</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-04-08" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.5 版本更新</h4>
+                  <p>1. 新增一机一码功能：卡密首次核销时自动绑定机器码，后续验证必须匹配</p>
+                  <p>2. 新增机器码管理：卡密列表展示机器码列，编辑弹窗支持重置机器码</p>
+                  <p>3. 新增时间卡密实时倒计时：管理端按秒刷新显示剩余时间</p>
+                  <p>4. 新增卡密启用/暂停功能：已使用卡密被暂停后提示"卡密被停止使用"</p>
+                  <p>5. 新增重复验证控制：时间卡密支持开启/关闭重复验证，关闭后仅允许验证一次</p>
+                  <p>6. 新增批量创建进度条：大量创建卡密时逐条创建，实时显示进度</p>
+                  <p>7. 优化登录页 UI：管理员与用户登录页采用不同主题，管理员页新增返回入口</p>
+                  <p>8. 优化自定义接口：输入/输出参数新增机器码变量，新增机器码不匹配/重复验证拒绝状态码</p>
+                  <p>9. 修复高级时间卡密激活后管理端显示"未激活"的问题</p>
+                  <p>10. 修复新创建卡密立即开始倒计时的问题（改为首次核销后才计时）</p>
+                  <p>11. 修复卡密导出时间卡到期时间为空的问题</p>
+                  <p>12. 修复 API 管理无法分配用户的问题</p>
+                  <p>13. 修复 CORS 不支持 PATCH 方法的问题</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-03-05" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.4 版本更新</h4>
+                  <p>1. 修复次数卡密在设置过期时间后被误识别为时间卡密的问题</p>
+                  <p>2. 优化卡密验证核心逻辑，优先根据总次数判断卡密类型</p>
+                  <p>3. 修复部分已知后端逻辑问题，提升系统稳定性</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-02-13" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.3 版本更新</h4>
+                  <p>1. 全面优化移动端 UI 体验，重构用户管理页面为响应式卡片布局</p>
+                  <p>2. 修复移动端侧边栏菜单无法展开的问题，优化首页导航栏显示</p>
+                  <p>3. API 接口自定义返回配置新增“卡密状态”字段支持</p>
+                  <p>4. 优化管理后台顶部导航栏，移除冗余的消息通知入口</p>
+                  <p>5. 修复部分已知 UI 溢出和布局错位问题</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-02-09" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.2 版本更新</h4>
+                  <p>1. 修复用户注册时因邮件配置缺失导致的 500 错误，优化异常处理逻辑</p>
+                  <p>2. 升级 xxgkami 命令行工具，新增数据库智能增量更新功能</p>
+                  <p>3. 优化系统安装脚本，提升部署体验</p>
+                  <p>4. 修复部分已知的小问题</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-01-30" placement="top" size="large">
+                <el-card>
+                  <h4>v1.0.1 版本更新</h4>
+                  <p>1. 完善管理员账号密码加密逻辑，数据库存储由明文全面升级为 BCrypt 加密</p>
+                  <p>2. 新增系统信息页面，支持查看版本信息、开源协议及开发团队</p>
+                  <p>3. 新增在线检查更新功能，提供国内/海外一键更新脚本</p>
+                  <p>4. 优化前端导航栏布局，提升用户体验</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-01-17" placement="top">
+                <el-card>
+                  <h4>v1.0.0 正式发布</h4>
+                  <p>小小怪卡密验证系统 1.0 正式发布</p>
+                </el-card>
+              </el-timeline-item>
+            </el-timeline>
+          </div>
+
+          <!-- 右侧：桌面版 -->
+          <div class="timeline-column timeline-column--desktop">
+            <div class="timeline-column-header">
+              <span class="timeline-badge timeline-badge--desktop">桌面版</span>
+              <span class="timeline-column-sub">Electron · 当前 v{{ desktopVersion }}</span>
+            </div>
+            <el-timeline>
+              <el-timeline-item timestamp="2026-07-06" placement="top" type="success" size="large">
+                <el-card class="timeline-card--desktop">
+                  <h4>v1.0.1 版本更新</h4>
+                  <p>1. 环境检测页支持「刷新环境」，安装 Java/MySQL 后可重新检测</p>
+                  <p>2. Java/MySQL 安装包重复下载检测：已存在时提示「已下载」，支持查看并安装或强制重新下载</p>
+                  <p>3. 下载完成区新增「打开文件所在位置」「执行安装」快捷操作</p>
+                  <p>4. MySQL 连接门禁：须「检测连接状态」成功后才可进入下一步启动服务</p>
+                  <p>5. 优化安装包下载路径展示与 IPC（showItemInFolder、run-installer）</p>
+                </el-card>
+              </el-timeline-item>
+              <el-timeline-item timestamp="2026-07-04" placement="top" size="large">
+                <el-card class="timeline-card--desktop">
+                  <h4>v1.0.0 首次发布</h4>
+                  <p>1. 首次发布 Electron 桌面版（Windows NSIS 安装包 XXG-KAMI-PRO-Setup-x.x.x.exe）</p>
+                  <p>2. 内置前端 dist 与后端 JAR（resources/runtime），无需从 Git 拉取即可离线运行</p>
+                  <p>3. 启动前检测 Java 20+ / MySQL 8.0+，MySQL 连接配置持久化，首次配置后可跳过环境检测页</p>
+                  <p>4. 启动时自动检查桌面版更新，支持下载进度、覆盖/全新安装与确认安装</p>
+                  <p>5. 前端 HTTP 静态服务（127.0.0.1:5174）与独立 CMD 终端，8080 端口冲突检测与一键清理</p>
+                  <p>6. 修复桌面版「检查更新」Failed to fetch；新增 electron/npm 国内镜像加速打包</p>
+                </el-card>
+              </el-timeline-item>
+            </el-timeline>
+          </div>
+        </div>
       </el-card>
     </div>
 
@@ -537,12 +593,18 @@ import { copyToClipboard } from '../utils/clipboard.js'
 import { monitorApi } from '../services/api.js'
 import { getFeedbackSupporters } from '../data/feedbackSupporters.js'
 import { useElectronDesktopUpdate } from '../composables/useElectronDesktopUpdate.js'
+import LicenseVerifyPanel from './LicenseVerifyPanel.vue'
+import { setCachedLicenseState } from '../services/licenseService.js'
 import brandLogo from '../assets/icon.png'
 
-const currentVersion = 'v1.0.8'
+const currentVersion = 'v1.0.9'
+
+const onLicenseUpdated = (state) => {
+  setCachedLicenseState(state)
+}
 const isDesktop = ref(!!window.electronAPI?.isDesktop)
-const desktopVersion = ref('1.0.0')
-const bundledAppVersion = ref('1.0.8')
+const desktopVersion = ref('1.0.1')
+const bundledAppVersion = ref('1.0.9')
 const { checkForUpdate: checkDesktopUpdate } = useElectronDesktopUpdate()
 const BUG_REPORT_FORM_URL = 'https://docs.qq.com/form/page/DRUFmT29vUGd1QnRR'
 const feedbackSupporters = getFeedbackSupporters()
@@ -1054,6 +1116,53 @@ const onPrankClick = () => {
   margin-top: 24px;
 }
 
+.timeline-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  align-items: start;
+}
+
+.timeline-column {
+  min-width: 0;
+}
+
+.timeline-column-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid #ebeef5;
+}
+
+.timeline-column--web .timeline-column-header {
+  border-bottom-color: #b3d8ff;
+}
+
+.timeline-column--desktop .timeline-column-header {
+  border-bottom-color: #c2e7b0;
+}
+
+.timeline-column-sub {
+  color: #909399;
+  font-size: 13px;
+}
+
+.timeline-card--web {
+  border-left: 3px solid #409eff;
+}
+
+.timeline-card--desktop {
+  border-left: 3px solid #67c23a;
+}
+
+@media (max-width: 960px) {
+  .timeline-split {
+    grid-template-columns: 1fr;
+  }
+}
+
 .timeline-section h4 {
   margin: 0 0 10px;
   color: #303133;
@@ -1064,6 +1173,27 @@ const onPrankClick = () => {
   color: #606266;
   font-size: 14px;
   line-height: 1.5;
+}
+
+.timeline-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.timeline-badge--web {
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #b3d8ff;
+}
+
+.timeline-badge--desktop {
+  color: #67c23a;
+  background: #f0f9eb;
+  border: 1px solid #c2e7b0;
 }
 
 .info-card {

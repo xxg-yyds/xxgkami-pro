@@ -18,7 +18,17 @@
       </div>
 
       <template v-else>
-      <h2 v-if="envItems.length" class="env-section-title env-deps-title">运行环境（需本机安装）</h2>
+      <div v-if="envItems.length" class="env-section-head">
+        <h2 class="env-section-title env-deps-title">运行环境（需本机安装）</h2>
+        <button
+          type="button"
+          class="btn-refresh-inline"
+          :disabled="checking || anyDownloading || starting"
+          @click="refreshEnvironment"
+        >
+          {{ checking ? '刷新中…' : '刷新环境' }}
+        </button>
+      </div>
       <ul v-if="envItems.length" class="env-check-list">
         <li
           v-for="item in envItems"
@@ -60,9 +70,36 @@
                 </p>
               </div>
 
-              <p v-else-if="downloadState[item.key]?.status === 'done'" class="env-check-download-done">
-                已保存至：{{ downloadState[item.key].savePath }}
-              </p>
+              <div v-else-if="downloadState[item.key]?.status === 'done'" class="env-check-download-done-wrap">
+                <p class="env-check-download-done">
+                  已保存至：{{ downloadState[item.key].savePath }}
+                </p>
+                <div class="env-check-download-actions">
+                  <button
+                    type="button"
+                    class="btn-open-download-path"
+                    @click="openDownloadPath(downloadState[item.key].savePath)"
+                  >
+                    打开文件所在位置
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-run-installer"
+                    @click="runInstallerFile(downloadState[item.key].savePath)"
+                  >
+                    执行安装
+                  </button>
+                </div>
+                <p class="env-check-refresh-hint">安装完成后，请点击「刷新环境」重新检测是否已就绪。</p>
+                <button
+                  type="button"
+                  class="btn-refresh-env"
+                  :disabled="checking || anyDownloading || starting"
+                  @click="refreshEnvironment"
+                >
+                  {{ checking ? '刷新中…' : '刷新环境' }}
+                </button>
+              </div>
 
               <p v-else-if="downloadState[item.key]?.status === 'error'" class="env-check-download-error">
                 下载失败：{{ downloadState[item.key].message }}
@@ -138,7 +175,7 @@
 
       <section v-if="!checking && allInstalled" class="env-mysql-config">
         <h2 class="env-section-title">MySQL 连接配置（启动后端时使用）</h2>
-        <p class="env-mysql-hint">若 JAR 内置密码与本机 MySQL 不一致，请在此填写正确账号，点击「下一步」时会传给 java -jar。</p>
+        <p class="env-mysql-hint">请填写本机 MySQL 账号并点击「检测连接状态」。<strong>连接检测通过后</strong>才可进入下一步；配置变更后需重新检测。</p>
         <div class="env-mysql-grid">
           <label>
             <span>主机</span>
@@ -187,23 +224,52 @@
           >
             {{ mysqlTestMessage }}
           </p>
+          <p
+            v-else-if="mysqlTestStatus === 'idle'"
+            class="env-mysql-test-result pending"
+          >
+            尚未检测连接，请先点击「检测连接状态」
+          </p>
         </div>
       </section>
 
       <p v-if="startError && !showStartupModal" class="env-check-start-error">{{ startError }}</p>
 
-      <p v-if="summaryMessage && !checking && !showStartupModal" class="env-check-summary" :class="{ ok: allInstalled }">
+      <p v-if="summaryMessage && !checking && !showStartupModal" class="env-check-summary" :class="{ ok: allInstalled && mysqlConnectionVerified }">
         {{ summaryMessage }}
       </p>
 
+      <p v-if="allInstalled && !mysqlConnectionVerified && !checking" class="env-next-hint">
+        请先点击「检测连接状态」并通过检测；未检测或连接失败时点击「下一步」将提示您先完成检测。
+      </p>
+
+      <p v-if="allInstalled && mysqlConnectionVerified && !licenseReady" class="env-next-hint">
+        环境已就绪，请先完成下方「产品授权验证」后再点击下一步。
+      </p>
+
+      <section v-if="allInstalled && mysqlConnectionVerified" class="env-check-section env-license-section">
+        <LicenseVerifyPanel
+          :required="true"
+          :allow-skip="false"
+          @verified="onLicenseVerified"
+          @unbound="onLicenseUnbound"
+        />
+      </section>
+
       <div class="env-check-actions">
-        <button type="button" class="btn-secondary" :disabled="checking || anyDownloading || starting" @click="runCheck">
-          重新检测
+        <button
+          type="button"
+          class="btn-secondary"
+          :disabled="checking || anyDownloading || starting"
+          @click="refreshEnvironment"
+        >
+          {{ checking ? '刷新中…' : '刷新环境' }}
         </button>
         <button
           type="button"
           class="btn-primary"
-          :disabled="checking || anyDownloading || starting || !allInstalled"
+          :class="{ 'is-awaiting-mysql': allInstalled && !mysqlConnectionVerified }"
+          :disabled="checking || anyDownloading || starting || !allInstalled || !licenseReady"
           @click="goNext"
         >
           {{ starting ? '启动中…' : '下一步' }}
@@ -298,6 +364,9 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
+import LicenseVerifyPanel from './LicenseVerifyPanel.vue'
+import { isLicenseValid, refreshLicenseState } from '../services/licenseService.js'
 import brandLogo from '../assets/icon.png'
 
 const emit = defineEmits(['passed'])
@@ -307,6 +376,15 @@ const logoMaskVars = {
 }
 
 const checking = ref(true)
+const licenseReady = ref(false)
+
+const onLicenseVerified = (state) => {
+  licenseReady.value = isLicenseValid(state)
+}
+
+const onLicenseUnbound = () => {
+  licenseReady.value = false
+}
 const starting = ref(false)
 const showStartupModal = ref(false)
 const startupFailed = ref(false)
@@ -344,6 +422,10 @@ const anyDownloading = computed(() =>
   Object.values(downloadState).some((s) => s?.status === 'downloading' || s?.status === 'starting')
 )
 
+const mysqlConnectionVerified = computed(
+  () => mysqlTestStatus.value === 'ok' || mysqlTestStatus.value === 'warn'
+)
+
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']
@@ -379,13 +461,69 @@ function handleDownloadProgress(data) {
   downloadState[data.key] = { ...downloadState[data.key], ...data }
 }
 
-async function startDownload(key) {
-  if (!window.electronAPI?.downloadInstaller) return
+async function runInstallerFile(savePath) {
+  if (!savePath) return
+  try {
+    const result = await window.electronAPI?.runInstaller?.(savePath)
+    if (result && !result.success) {
+      await ElMessageBox.alert(result.message || '无法启动安装程序', '安装失败', {
+        type: 'error',
+        confirmButtonText: '知道了',
+      })
+    }
+  } catch (error) {
+    await ElMessageBox.alert(error.message || '无法启动安装程序', '安装失败', {
+      type: 'error',
+      confirmButtonText: '知道了',
+    })
+  }
+}
+
+async function viewAndInstallInstaller(savePath) {
+  await openDownloadPath(savePath)
+  await runInstallerFile(savePath)
+}
+
+async function promptExistingInstaller(key, savePath) {
+  const fileName = String(savePath || '').split(/[/\\]/).pop() || '安装包'
+  try {
+    await ElMessageBox.confirm(
+      `检测到该路径已存在安装包文件：\n${savePath}\n\n无需重复下载，可前往下载路径查看并执行安装。`,
+      `${fileName} 已下载`,
+      {
+        confirmButtonText: '查看并安装',
+        cancelButtonText: '重新下载',
+        distinguishCancelAndClose: true,
+        type: 'info',
+      }
+    )
+    downloadState[key] = { status: 'done', savePath }
+    await viewAndInstallInstaller(savePath)
+    return 'handled'
+  } catch (action) {
+    if (action === 'cancel') return 'redownload'
+    return 'dismissed'
+  }
+}
+
+async function beginInstallerDownload(key, { force = false } = {}) {
   downloadState[key] = { status: 'starting', percent: 0, received: 0, total: 0 }
   try {
-    const result = await window.electronAPI.downloadInstaller(key)
+    const result = await window.electronAPI.downloadInstaller(key, { force })
     if (result?.canceled) {
       downloadState[key] = { status: 'idle' }
+      return
+    }
+    if (result?.alreadyExists && result.savePath) {
+      downloadState[key] = { status: 'done', savePath: result.savePath }
+      const action = await promptExistingInstaller(key, result.savePath)
+      if (action === 'redownload') {
+        await beginInstallerDownload(key, { force: true })
+      }
+      return
+    }
+    if (result?.success && result.savePath) {
+      downloadState[key] = { status: 'done', savePath: result.savePath }
       return
     }
     if (!result?.success && result?.message) {
@@ -394,6 +532,22 @@ async function startDownload(key) {
   } catch (error) {
     downloadState[key] = { status: 'error', message: error.message || '下载失败' }
   }
+}
+
+async function startDownload(key) {
+  if (!window.electronAPI?.downloadInstaller) return
+  if (isDownloading(key)) return
+
+  const knownPath = downloadState[key]?.savePath
+  if (knownPath) {
+    const check = await window.electronAPI?.checkInstallerFile?.(knownPath)
+    if (check?.exists) {
+      const action = await promptExistingInstaller(key, knownPath)
+      if (action !== 'redownload') return
+    }
+  }
+
+  await beginInstallerDownload(key)
 }
 
 async function cancelDownload(key) {
@@ -408,21 +562,38 @@ function openTutorial(url) {
   })
 }
 
+async function openDownloadPath(savePath) {
+  if (!savePath) return
+  try {
+    const result = await window.electronAPI?.showItemInFolder?.(savePath)
+    if (result && !result.success) {
+      console.error('打开文件位置失败:', result.message)
+    }
+  } catch (error) {
+    console.error('打开文件位置失败:', error)
+  }
+}
+
 function applyCheckResult(result) {
   envItems.value = result?.envItems || []
   bundledItems.value = result?.bundledItems || []
   allInstalled.value = !!result?.allInstalled
   summaryMessage.value = result?.message || ''
   startError.value = ''
+  for (const item of envItems.value) {
+    if (item.installed && downloadState[item.key]) {
+      delete downloadState[item.key]
+    }
+  }
 }
 
 async function runCheck() {
   checking.value = true
-  summaryMessage.value = ''
   startError.value = ''
   try {
     const result = await window.electronAPI?.checkEnvironment?.()
     applyCheckResult(result)
+    return result
   } catch (error) {
     console.error('环境检测失败:', error)
     envItems.value = [
@@ -439,8 +610,41 @@ async function runCheck() {
     bundledItems.value = []
     allInstalled.value = false
     summaryMessage.value = '环境检测失败，请稍后重试'
+    return null
   } finally {
     checking.value = false
+  }
+}
+
+async function refreshEnvironment() {
+  if (checking.value || anyDownloading.value || starting.value) return
+
+  const prevInstalledKeys = new Set(
+    envItems.value.filter((item) => item.installed).map((item) => item.key)
+  )
+  const wasAllInstalled = allInstalled.value
+
+  const result = await runCheck()
+  if (!result) return
+
+  if (allInstalled.value && !wasAllInstalled) {
+    summaryMessage.value = '环境已全部就绪，可配置 MySQL 并点击「下一步」。'
+    return
+  }
+
+  const newlyInstalled = envItems.value.filter(
+    (item) => item.installed && !prevInstalledKeys.has(item.key)
+  )
+  if (newlyInstalled.length) {
+    summaryMessage.value = `已检测到 ${newlyInstalled.map((item) => item.label).join('、')} 安装成功。`
+    return
+  }
+
+  const stillMissing = envItems.value.filter((item) => item.needsInstall && !item.installed)
+  if (stillMissing.length) {
+    summaryMessage.value = `尚未检测到 ${stillMissing.map((item) => item.label).join('、')}，请确认安装完成后再次刷新。`
+  } else if (result.message) {
+    summaryMessage.value = result.message
   }
 }
 
@@ -602,7 +806,62 @@ async function runStartup(options = {}) {
 }
 
 async function goNext() {
-  if (!allInstalled.value || starting.value) return
+  if (starting.value) return
+
+  if (!allInstalled.value) {
+    await ElMessageBox.alert(
+      '请先完成 Java 与 MySQL 环境检测，全部就绪后再继续。',
+      '环境未就绪',
+      { type: 'warning', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
+  if (mysqlTesting.value) {
+    await ElMessageBox.alert(
+      '正在检测 MySQL 连接，请稍候完成后再点击下一步。',
+      '请稍候',
+      { type: 'info', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
+  if (mysqlTestStatus.value === 'idle') {
+    await ElMessageBox.alert(
+      '请先点击「检测连接状态」，确认 MySQL 连接成功后再进入下一步。',
+      '需要检测 MySQL 连接',
+      { type: 'warning', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
+  if (mysqlTestStatus.value === 'error') {
+    await ElMessageBox.alert(
+      mysqlTestMessage.value || 'MySQL 连接失败，请修正主机、端口、用户名或密码后重新检测。',
+      'MySQL 连接未通过',
+      { type: 'error', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
+  if (!mysqlConnectionVerified.value) {
+    await ElMessageBox.alert(
+      'MySQL 连接尚未通过检测，请先完成连接检测。',
+      '无法继续',
+      { type: 'warning', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
+  if (!licenseReady.value) {
+    await ElMessageBox.alert(
+      '请先完成下方产品授权验证后再继续。',
+      '需要产品授权',
+      { type: 'warning', confirmButtonText: '知道了' }
+    )
+    return
+  }
+
   await runStartup()
 }
 
@@ -648,6 +907,8 @@ watch(
 
 onMounted(async () => {
   removeProgressListener = window.electronAPI?.onDownloadProgress?.(handleDownloadProgress)
+  const st = await refreshLicenseState()
+  licenseReady.value = isLicenseValid(st)
   await loadMysqlConfigFromDisk()
   runCheck()
 })
@@ -1066,11 +1327,92 @@ onUnmounted(() => {
   color: #6366f1;
 }
 
-.env-check-download-done {
+.env-check-download-done-wrap {
   margin: 0 0 0.65rem;
+}
+
+.env-check-download-done {
+  margin: 0 0 0.5rem;
   font-size: 0.8125rem;
   color: #166534;
   word-break: break-all;
+}
+
+.env-check-download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.btn-open-download-path {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid #86efac;
+  border-radius: 8px;
+  background: #f0fdf4;
+  color: #15803d;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.btn-open-download-path:hover {
+  background: #dcfce7;
+}
+
+.btn-run-installer {
+  padding: 0.4rem 0.75rem;
+  border: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  color: #fff;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.btn-run-installer:hover {
+  opacity: 0.92;
+}
+
+.env-check-refresh-hint {
+  margin: 0.65rem 0 0.45rem;
+  font-size: 0.75rem;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.btn-refresh-env,
+.btn-refresh-inline {
+  padding: 0.4rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #475569;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.btn-refresh-env:hover:not(:disabled),
+.btn-refresh-inline:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.btn-refresh-env:disabled,
+.btn-refresh-inline:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.env-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.env-section-head .env-section-title {
+  margin: 0;
 }
 
 .env-check-download-error {
@@ -1253,6 +1595,20 @@ onUnmounted(() => {
 
 .env-mysql-test-result.error {
   color: #b91c1c;
+}
+
+.env-mysql-test-result.pending {
+  color: #64748b;
+}
+
+.env-next-hint {
+  margin: 0.75rem 0 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
 }
 
 .startup-modal-overlay {
@@ -1510,6 +1866,10 @@ onUnmounted(() => {
 .btn-primary {
   background: linear-gradient(135deg, #6366f1, #4f46e5);
   color: #fff;
+}
+
+.btn-primary.is-awaiting-mysql {
+  opacity: 0.72;
 }
 
 .btn-primary:disabled,

@@ -193,11 +193,35 @@
             </span>
           </div>
         </div>
+        <div v-if="!envLoading" class="setup-license-section">
+          <h3 class="setup-subtitle">产品授权</h3>
+          <p v-if="licenseReady" class="hint-ok">已从数据库读取授权信息，当前授权有效，可进行下一步。</p>
+          <p v-else-if="!env.configuredDatabase?.reachable" class="hint-warn">数据库尚未连接，无法读取已有授权。可先继续安装，完成后再配置授权。</p>
+          <p v-else-if="licenseChecking" class="loading-hint">正在从数据库读取授权状态…</p>
+          <LicenseVerifyPanel
+            v-show="!licenseChecking"
+            class="setup-license-panel"
+            title="产品授权"
+            :required="false"
+            :allow-skip="true"
+            :allow-unbind="false"
+            @verified="onLicenseVerified"
+            @unbound="onLicenseUnbound"
+            @skip="handleLicenseSkip"
+          />
+        </div>
         <div class="setup-actions setup-actions--start">
           <button type="button" class="btn-secondary" :disabled="envLoading || !env.configuredDatabase?.reachable" @click="startInstalledFlow">
             我已安装系统，检测数据库更新
           </button>
-          <button type="button" class="btn-primary" :disabled="envLoading" @click="step = 1">下一步：选择 MySQL 版本</button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="envLoading || licenseChecking || !canProceedSetup"
+            @click="goToMysqlVersionStep"
+          >
+            {{ canProceedSetup ? '下一步：选择 MySQL 版本' : '请先完成授权或选择稍后配置' }}
+          </button>
         </div>
         <p v-if="!envLoading && !env.configuredDatabase?.reachable" class="hint-err installed-entry-hint">
           当前 JDBC 未连接，无法使用「已安装」快捷检测，请走完整向导或检查 application.properties。
@@ -347,8 +371,23 @@
             <div><span>登录密码</span><span class="hint-text">{{ installResult.adminPasswordHint || installResult.adminPassword }}</span></div>
           </div>
           <p class="hint-warn">请登录后立即修改密码。修改配置后需重启后端服务使 JDBC 生效。</p>
-          <button type="button" class="btn-primary" :disabled="finishing" @click="finishSetup">
-            {{ finishing ? '处理中…' : '完成并进入管理后台' }}
+          <div class="setup-license-section">
+            <h3 class="setup-subtitle">产品授权</h3>
+            <p v-if="licenseReady" class="hint-ok">产品已授权（授权信息已保存至数据库），可直接进入管理后台。</p>
+            <LicenseVerifyPanel
+              v-else
+              class="setup-license-panel"
+              title="产品授权"
+              :required="false"
+              :allow-skip="true"
+              :allow-unbind="false"
+              @verified="onLicenseVerified"
+              @unbound="onLicenseUnbound"
+              @skip="handleLicenseSkip"
+            />
+          </div>
+          <button type="button" class="btn-primary" :disabled="finishing || !canProceedSetup" @click="finishSetup">
+            {{ finishing ? '处理中…' : (canProceedSetup ? '完成并进入管理后台' : '请完成授权或选择稍后配置') }}
           </button>
         </div>
         <p v-if="installError" class="hint-err">{{ installError }}</p>
@@ -361,6 +400,8 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { setupApi } from '../services/api.js'
+import LicenseVerifyPanel from './LicenseVerifyPanel.vue'
+import { isLicenseValid, refreshLicenseState } from '../services/licenseService.js'
 import setupLogo from '../assets/icon.png'
 
 /** 黑底 PNG 用 mask 只露出轮廓内的渐变，避免整块黑底盖住白背景 */
@@ -405,6 +446,71 @@ const versionUpgradeDone = ref(null)
 const sqlTranslating = ref(false)
 const sqlTranslatePercent = ref(0)
 const sqlTranslateMessage = ref('')
+const licenseReady = ref(false)
+const licenseSkipped = ref(false)
+const licenseChecking = ref(false)
+
+const canProceedSetup = computed(() => {
+  if (licenseReady.value || licenseSkipped.value) return true
+  // 数据库未连接时无法读取授权，允许先继续向导，在安装完成步再配置
+  if (!env.value.configuredDatabase?.reachable) return true
+  return false
+})
+
+const onLicenseVerified = (state) => {
+  licenseReady.value = isLicenseValid(state)
+  if (licenseReady.value) {
+    licenseSkipped.value = false
+  }
+}
+
+const onLicenseUnbound = () => {
+  licenseReady.value = false
+}
+
+const syncLicenseFromDatabase = async () => {
+  if (!env.value.configuredDatabase?.reachable) {
+    licenseReady.value = false
+    return null
+  }
+  licenseChecking.value = true
+  try {
+    const st = await refreshLicenseState()
+    licenseReady.value = isLicenseValid(st)
+    if (licenseReady.value) {
+      licenseSkipped.value = false
+    }
+    return st
+  } finally {
+    licenseChecking.value = false
+  }
+}
+
+const handleLicenseSkip = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '未授权时，卡密管理、定价管理、订单管理、API 管理等多项产品功能将受到限制。您可稍后在管理后台「系统信息」中完成授权。确定稍后配置吗？',
+      '产品授权提示',
+      {
+        confirmButtonText: '稍后配置',
+        cancelButtonText: '返回填写',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+  licenseSkipped.value = true
+  ElMessage.info('已跳过授权，部分功能将受限')
+}
+
+const goToMysqlVersionStep = () => {
+  if (!canProceedSetup.value) {
+    ElMessage.warning('请先完成产品授权，或点击「稍后配置」')
+    return
+  }
+  step.value = 1
+}
 
 const form = reactive({
   sqlSeries: '80',
@@ -533,6 +639,7 @@ const loadEnvironment = async () => {
   } finally {
     envLoading.value = false
   }
+  await syncLicenseFromDatabase()
 }
 
 const testConnection = async () => {
@@ -616,6 +723,7 @@ const runInstall = async (applyMerge = true) => {
     if (res.success) {
       installResult.value = res.data
       ElMessage.success('数据库安装成功')
+      await syncLicenseFromDatabase()
     } else {
       installError.value = res.message || '安装失败'
       step.value = 3
@@ -1203,6 +1311,27 @@ onMounted(async () => {
   margin: 0;
   font-size: 0.8125rem;
   color: #374151;
+}
+
+.setup-actions--start {
+  margin-top: 1.25rem;
+}
+
+.setup-license-section {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid #ebeef5;
+}
+
+.setup-subtitle {
+  margin: 0 0 12px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #303133;
+}
+
+.setup-license-panel {
+  margin-top: 0.5rem;
 }
 
 .setup-actions {

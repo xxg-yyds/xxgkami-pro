@@ -1,5 +1,5 @@
 const fs = require('fs')
-const { net, dialog, BrowserWindow } = require('electron')
+const { net, dialog, BrowserWindow, shell } = require('electron')
 const { INSTALLERS } = require('./installers.cjs')
 
 /** @type {Map<string, import('electron').ClientRequest>} */
@@ -92,7 +92,7 @@ function downloadToFile(webContents, { key, url, savePath, redirectCount = 0 }) 
   })
 }
 
-async function startInstallerDownload(webContents, key) {
+async function startInstallerDownload(webContents, key, options = {}) {
   const installer = INSTALLERS[key]
   if (!installer) {
     throw new Error('未知的安装包类型')
@@ -102,6 +102,7 @@ async function startInstallerDownload(webContents, key) {
     return { success: false, message: '该安装包正在下载中' }
   }
 
+  const force = !!options.force
   const parentWindow = BrowserWindow.fromWebContents(webContents)
   const ext = installer.fileName.split('.').pop()?.toLowerCase() || 'msi'
   const { canceled, filePath } = await dialog.showSaveDialog(parentWindow ?? undefined, {
@@ -112,6 +113,18 @@ async function startInstallerDownload(webContents, key) {
 
   if (canceled || !filePath) {
     return { canceled: true }
+  }
+
+  if (!force && fs.existsSync(filePath)) {
+    return { alreadyExists: true, savePath: filePath, key }
+  }
+
+  if (force && fs.existsSync(filePath)) {
+    try {
+      fs.unlinkSync(filePath)
+    } catch {
+      return { success: false, message: '无法覆盖已有文件，请关闭占用该文件的程序后重试' }
+    }
   }
 
   sendProgress(webContents, { key, status: 'starting', percent: 0, received: 0, total: 0 })
@@ -146,8 +159,36 @@ function cancelInstallerDownload(webContents, key) {
   return false
 }
 
+function checkInstallerFile(filePath) {
+  const target = String(filePath || '').trim()
+  if (!target) {
+    return { exists: false, savePath: '' }
+  }
+  return {
+    exists: fs.existsSync(target),
+    savePath: target,
+  }
+}
+
+async function runInstaller(filePath) {
+  const target = String(filePath || '').trim()
+  if (!target) {
+    return { success: false, message: '安装包路径为空' }
+  }
+  if (!fs.existsSync(target)) {
+    return { success: false, message: '安装包不存在或已被移动' }
+  }
+  const errorMessage = await shell.openPath(target)
+  if (errorMessage) {
+    return { success: false, message: errorMessage }
+  }
+  return { success: true, savePath: target }
+}
+
 module.exports = {
   INSTALLERS,
   startInstallerDownload,
   cancelInstallerDownload,
+  checkInstallerFile,
+  runInstaller,
 }

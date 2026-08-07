@@ -151,68 +151,9 @@
           <h2>服务器状态监控</h2>
           <span class="last-check" v-if="systemStatus.lastCheck">更新于 {{ systemStatus.lastCheck }}</span>
         </div>
-        <div class="view-toggle">
-          <button
-            type="button"
-            class="view-toggle-btn"
-            :class="{ active: statusViewMode === 'detail' }"
-            @click="setStatusView('detail')"
-          >
-            详情视图
-          </button>
-          <button
-            type="button"
-            class="view-toggle-btn"
-            :class="{ active: statusViewMode === 'ring' }"
-            @click="setStatusView('ring')"
-          >
-            圆环视图
-          </button>
-        </div>
       </div>
 
-      <!-- 圆环视图 -->
-      <div v-show="statusViewMode === 'ring'" class="ring-panel status-card">
-        <p v-if="systemStatus.loading" class="section-loading-hint section-loading-hint--block">服务器状态加载中…</p>
-        <template v-else>
-        <div class="ring-grid">
-          <div class="ring-item">
-            <div ref="ringLoadRef" class="ring-chart"></div>
-            <p class="ring-subtitle">{{ loadStatusText }}</p>
-            <p class="ring-label">负载</p>
-          </div>
-          <div class="ring-item">
-            <div ref="ringCpuRef" class="ring-chart"></div>
-            <p class="ring-subtitle">{{ systemStatus.availableProcessors }} 核心</p>
-            <p class="ring-label">CPU</p>
-          </div>
-          <div class="ring-item">
-            <div ref="ringMemoryRef" class="ring-chart"></div>
-            <p class="ring-subtitle ring-subtitle-mem">
-              <span class="ring-highlight">{{ systemStatus.memory.used }}</span>
-              <span> / {{ systemStatus.memory.total }}</span>
-            </p>
-            <p class="ring-label">内存</p>
-          </div>
-          <div class="ring-item">
-            <div ref="ringDiskRef" class="ring-chart"></div>
-            <p class="ring-subtitle ring-subtitle-mem">
-              <span class="ring-highlight">{{ systemStatus.disk.used }}</span>
-              <span> / {{ systemStatus.disk.total }}</span>
-            </p>
-            <p class="ring-label">磁盘</p>
-          </div>
-        </div>
-        <div class="ring-footer">
-          <span>运行时长 {{ systemStatus.uptime }}</span>
-          <span>进程 CPU {{ systemStatus.processCpuUsage }}%</span>
-          <span class="ring-health" :class="healthClass">状态 {{ healthLabel }}</span>
-        </div>
-        </template>
-      </div>
-
-      <!-- 详情视图 -->
-      <div v-show="statusViewMode === 'detail'" class="status-grid">
+      <div class="status-grid">
         <p v-if="systemStatus.loading" class="section-loading-hint section-loading-hint--block">服务器状态加载中…</p>
         <template v-else>
         <!-- 运行负载 -->
@@ -435,20 +376,11 @@ const loadServerLocation = async () => {
 
 const chartPeriod = ref('7')
 const usageChartRef = ref(null)
-const statusViewMode = ref('detail')
-const ringLoadRef = ref(null)
-const ringCpuRef = ref(null)
-const ringMemoryRef = ref(null)
-const ringDiskRef = ref(null)
 let usageChartInstance = null
-let ringChartInstances = []
 let statusInterval = null
 let statusLoading = false
 
 const STATUS_REFRESH_MS = 1000
-
-const RING_COLOR = '#7c3aed'
-const RING_TRACK = '#e8e8ef'
 
 const SERIES_META = [
   { name: '已使用', color: '#4f46e5', key: 'used' },
@@ -512,119 +444,6 @@ const loadLevelClass = computed(() => {
   if (level === '中') return 'medium'
   return 'low'
 })
-
-const loadStatusText = computed(() => {
-  const level = systemStatus.value.load?.level || '低'
-  if (level === '高') return '负载较高'
-  if (level === '中') return '负载适中'
-  return '运行流畅'
-})
-
-const healthLabel = computed(() => {
-  const h = systemStatus.value.health
-  if (h === 'warning') return '需关注'
-  if (systemStatus.value.status === 'offline') return '离线'
-  return '正常'
-})
-
-const buildRingOption = (value, color = RING_COLOR) => {
-  const pct = Math.max(0, Math.min(100, Number(value) || 0))
-  return {
-    animationDuration: 600,
-    series: [{
-      type: 'gauge',
-      radius: '92%',
-      center: ['50%', '50%'],
-      startAngle: 90,
-      endAngle: -270,
-      min: 0,
-      max: 100,
-      pointer: { show: false },
-      progress: {
-        show: true,
-        width: 11,
-        roundCap: true,
-        itemStyle: { color }
-      },
-      axisLine: {
-        lineStyle: {
-          width: 11,
-          color: [[1, RING_TRACK]]
-        }
-      },
-      splitLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { show: false },
-      title: { show: false },
-      detail: {
-        valueAnimation: true,
-        fontSize: 24,
-        fontWeight: 700,
-        color: RING_COLOR,
-        offsetCenter: [0, 0],
-        formatter: `${Math.round(pct)}%`
-      },
-      data: [{ value: pct }]
-    }]
-  }
-}
-
-const getRingChartRefs = () => [
-  ringLoadRef.value,
-  ringCpuRef.value,
-  ringMemoryRef.value,
-  ringDiskRef.value
-]
-
-const getRingValues = () => [
-  systemStatus.value.load.loadPercent,
-  systemStatus.value.cpuUsage,
-  systemStatus.value.memory.usagePercent,
-  systemStatus.value.disk.usagePercent
-]
-
-const disposeRingCharts = () => {
-  ringChartInstances.forEach((chart) => chart?.dispose())
-  ringChartInstances = []
-}
-
-const initRingCharts = () => {
-  disposeRingCharts()
-  const refs = getRingChartRefs()
-  const values = getRingValues()
-  refs.forEach((el, index) => {
-    if (!el) return
-    const chart = echarts.init(el)
-    chart.setOption(buildRingOption(values[index]))
-    ringChartInstances.push(chart)
-  })
-}
-
-const updateRingCharts = () => {
-  const values = getRingValues()
-  if (!ringChartInstances.length) {
-    if (statusViewMode.value === 'ring') {
-      nextTick(() => initRingCharts())
-    }
-    return
-  }
-  ringChartInstances.forEach((chart, index) => {
-    if (chart) {
-      chart.setOption(buildRingOption(values[index]), { notMerge: true })
-    }
-  })
-}
-
-const resizeRingCharts = () => {
-  ringChartInstances.forEach((chart) => chart?.resize())
-}
-
-const setStatusView = (mode) => {
-  statusViewMode.value = mode
-  if (mode === 'ring') {
-    nextTick(() => initRingCharts())
-  }
-}
 
 const chartData = ref({
   dates: [],
@@ -700,7 +519,6 @@ const updateUsageChart = () => {
 
 const resizeUsageChart = () => {
   usageChartInstance?.resize()
-  resizeRingCharts()
 }
 
 const loadChartData = async () => {
@@ -752,7 +570,6 @@ const loadServerStatus = async () => {
       cpuCores: systemData.cpuCores || [],
       loading: false
     }
-    updateRingCharts()
   } catch (error) {
     console.error('加载服务器状态失败:', error)
     systemStatus.value.loading = false
@@ -784,7 +601,6 @@ onUnmounted(() => {
     usageChartInstance.dispose()
     usageChartInstance = null
   }
-  disposeRingCharts()
   if (statusInterval) {
     clearInterval(statusInterval)
   }
@@ -1195,100 +1011,6 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.view-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.2rem;
-  background: #f3f4f6;
-  border-radius: 999px;
-  border: 1px solid #e5e7eb;
-}
-
-.view-toggle-btn {
-  border: none;
-  background: transparent;
-  color: #6b7280;
-  font-size: 0.8rem;
-  font-weight: 600;
-  padding: 0.4rem 0.85rem;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  line-height: 1.2;
-}
-
-.view-toggle-btn:hover {
-  color: #374151;
-}
-
-.view-toggle-btn.active {
-  background: white;
-  color: #7c3aed;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.ring-panel {
-  padding: 1.75rem 1.5rem 1.25rem;
-}
-
-.ring-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1rem;
-}
-
-.ring-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-
-.ring-chart {
-  width: 100%;
-  height: 150px;
-  max-width: 180px;
-}
-
-.ring-subtitle {
-  margin: 0.35rem 0 0.15rem;
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: #374151;
-  line-height: 1.3;
-}
-
-.ring-subtitle-mem {
-  font-weight: 600;
-}
-
-.ring-highlight {
-  color: #7c3aed;
-  font-weight: 700;
-}
-
-.ring-label {
-  margin: 0;
-  font-size: 0.8rem;
-  color: #9ca3af;
-}
-
-.ring-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem 1.5rem;
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px solid #f3f4f6;
-  font-size: 0.8rem;
-  color: #6b7280;
-}
-
-.ring-health.online { color: #059669; }
-.ring-health.warning { color: #d97706; }
-.ring-health.offline { color: #dc2626; }
-
 .section-header h2 {
   color: #111827;
   margin: 0;
@@ -1552,10 +1274,6 @@ onUnmounted(() => {
   .status-grid {
     grid-template-columns: 1fr;
   }
-
-  .ring-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
 
 @media (max-width: 768px) {
@@ -1576,15 +1294,6 @@ onUnmounted(() => {
   .section-header {
     flex-direction: column;
     align-items: flex-start;
-  }
-
-  .ring-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .ring-chart {
-    max-width: 160px;
-    height: 130px;
   }
 }
 </style>

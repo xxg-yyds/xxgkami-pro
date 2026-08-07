@@ -33,8 +33,8 @@
       <!-- 卡密管理页面 -->
       <KeysManagePage 
         v-if="activeTab === 'keys'"
+        ref="keysManagePageRef"
         :key="`page-${tabRefreshKey}`"
-        :keys="keys"
         @create-keys="handleCreateKeys"
         @import-keys="handleImportKeys"
         @delete-key="handleDeleteKey"
@@ -104,6 +104,18 @@
         :key="`page-${tabRefreshKey}`"
       />
 
+      <!-- 远程公告页面 -->
+      <AnnouncementPage
+        v-if="activeTab === 'announcement'"
+        :key="`page-${tabRefreshKey}`"
+      />
+
+      <!-- 测速页面 -->
+      <SpeedTestPage
+        v-if="activeTab === 'speedtest'"
+        :key="`page-${tabRefreshKey}`"
+      />
+
       <!-- 系统信息页面 -->
       <SystemInfo 
         v-if="activeTab === 'system_info'"
@@ -127,7 +139,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, nextTick } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, nextTick } from 'vue'
 import { mockAdmins, mockUsers, mockCards, mockApiKeys, mockSettings, mockSlides, mockFeatures, mockDeleteKey } from '../data/mockData.js'
 import { cardApi, statsApi } from '../services/api.js'
 import { ElMessage } from 'element-plus'
@@ -142,11 +154,15 @@ import UserManagePage from './UserManagePage.vue'
 import SettingsPage from './SettingsPage.vue'
 import NotificationPage from './NotificationPage.vue'
 import MaintenanceAdmin from './MaintenanceAdmin.vue'
+import AnnouncementPage from './AnnouncementPage.vue'
+import SpeedTestPage from './SpeedTestPage.vue'
 import SystemInfo from './SystemInfo.vue'
 import AdminManagePage from './AdminManagePage.vue'
 import AdminLogPage from './AdminLogPage.vue'
 import CreatedKeysDialog from './CreatedKeysDialog.vue'
 import { hasAdminPermission, firstAllowedTab } from '../utils/adminPermission.js'
+import { isFeatureLicensed, firstLicensedTab, LICENSE_DENIED_MESSAGE } from '../utils/licenseGate.js'
+import { getCachedLicenseState, refreshLicenseState } from '../services/licenseService.js'
 
 const props = defineProps({
   userInfo: Object
@@ -176,7 +192,8 @@ const stats = reactive({
 
 const carouselData = ref([])
 const features = ref([])
-const keys = ref([])
+/** 卡密管理页现在自管服务端分页/搜索，这里只保留引用以便增删改成功后调用其 reload() 刷新当前页 */
+const keysManagePageRef = ref(null)
 const apiKeys = ref([])
 
 const createdKeysDialog = reactive({
@@ -213,15 +230,20 @@ const handleLogout = () => {
 const refreshPageData = async (tab) => {
   if (tab === 'overview') {
     await loadDashboardStats()
-  } else if (tab === 'keys') {
-    await loadKeys()
   }
+  // 'keys' 标签页切换时 tabRefreshKey 会变化，KeysManagePage 随 :key 重新挂载，
+  // 其自身 onMounted 会拉取当前页数据，这里无需再重复请求。
 }
 
 const handleTabChange = async (tab, section) => {
   if (!hasAdminPermission(props.userInfo, tab)) {
     activeTab.value = firstAllowedTab(props.userInfo)
     ElMessage.warning('无权限访问该页面')
+    return
+  }
+  if (!isFeatureLicensed(tab, getCachedLicenseState())) {
+    activeTab.value = firstLicensedTab(props.userInfo, getCachedLicenseState())
+    ElMessage.warning(LICENSE_DENIED_MESSAGE)
     return
   }
   activeTab.value = tab
@@ -269,7 +291,7 @@ const handleCreateKeys = async (keyData) => {
   try {
     const result = await cardApi.createCards(keyData)
     if (result.success) {
-      await loadKeys()
+      await refreshKeysAndStats()
       const created = extractCardKeysFromResult(result)
       ElMessage.success(`成功创建 ${created.length || totalCount} 条卡密`)
       openCreatedKeysDialog(created)
@@ -297,7 +319,7 @@ const handleImportKeys = async (keyData) => {
   try {
     const result = await cardApi.importCards(keyData)
     if (result.success) {
-      await loadKeys()
+      await refreshKeysAndStats()
       const created = extractCardKeysFromResult(result)
       ElMessage.success(result.message || `成功导入 ${created.length || totalCount} 条卡密`)
       openCreatedKeysDialog(created)
@@ -316,7 +338,7 @@ const handleDeleteKey = async ({ id, storage_type }) => {
     const result = await cardApi.deleteCard(id, storage_type || 'encrypted')
     if (result.success) {
       // 重新加载卡密数据
-      await loadKeys()
+      await refreshKeysAndStats()
       alert(result.message)
     } else {
       alert(result.message)
@@ -335,7 +357,7 @@ const handleBatchDeleteKeys = async (payload) => {
     const result = await cardApi.batchDeleteCards(ids, storageTypes)
     if (result.success) {
       ElMessage.success(result.message || `已删除 ${result.deleted ?? ids.length} 条卡密`)
-      await loadKeys()
+      await refreshKeysAndStats()
     } else {
       ElMessage.error(result.message || '批量删除失败')
     }
@@ -350,7 +372,7 @@ const handleBatchUnbindKeys = async (payload) => {
     const result = await cardApi.batchUnbindCards(payload)
     if (result.success) {
       ElMessage.success(result.message || `已解绑 ${result.unbound ?? 0} 条卡密`)
-      await loadKeys()
+      await refreshKeysAndStats()
     } else {
       ElMessage.error(result.message || '批量解绑失败')
     }
@@ -365,7 +387,7 @@ const handleBatchAdjustKeys = async (payload) => {
     const result = await cardApi.batchAdjustCards(payload)
     if (result.success) {
       ElMessage.success(result.message || '批量加扣时完成')
-      await loadKeys()
+      await refreshKeysAndStats()
     } else {
       ElMessage.error(result.message || '批量加扣时失败')
     }
@@ -380,7 +402,7 @@ const handleUpdateKey = async (keyData) => {
     const result = await cardApi.updateCard(keyData.id, keyData)
     if (result.success) {
       ElMessage.success(result.message || '卡密更新成功')
-      await loadKeys()
+      await refreshKeysAndStats()
     } else {
       ElMessage.error(result.message || '更新失败')
     }
@@ -400,7 +422,7 @@ const handleToggleKeyStatus = async ({ id, status, storage_type }) => {
       } else {
         ElMessage.success(msg)
       }
-      await loadKeys()
+      await refreshKeysAndStats()
     } else {
       ElMessage.error(result.message || '操作失败')
     }
@@ -427,18 +449,14 @@ const loadDashboardStats = async () => {
   }
 }
 
-// 加载卡密数据
-const loadKeys = async () => {
-  try {
-    const result = await cardApi.getAllCards()
-    if (result.success) {
-      keys.value = result.data
-    }
-    // 加载统计数据
-    await loadDashboardStats()
-  } catch (error) {
-    console.error('加载卡密数据失败:', error)
-  }
+/**
+ * 卡密增删改成功后调用：只刷新卡密管理页当前页（服务端分页，不再拉全量）+ 仪表盘统计。
+ */
+const refreshKeysAndStats = async () => {
+  await Promise.all([
+    keysManagePageRef.value?.reload(),
+    loadDashboardStats()
+  ])
 }
 
 const handleGenerateApiKey = () => {
@@ -501,23 +519,39 @@ const handleCreateBackup = () => {
   // 这里可以添加创建备份的逻辑
 }
 
+const onLicenseChanged = () => {
+  const state = getCachedLicenseState()
+  if (!hasAdminPermission(props.userInfo, activeTab.value)) {
+    activeTab.value = firstAllowedTab(props.userInfo)
+  } else if (!isFeatureLicensed(activeTab.value, state)) {
+    activeTab.value = firstLicensedTab(props.userInfo, state)
+  }
+}
 
 // 初始化数据
 onMounted(async () => {
+  window.addEventListener('xxgkami-license-changed', onLicenseChanged)
+  await refreshLicenseState()
   if (!hasAdminPermission(props.userInfo, activeTab.value)) {
     activeTab.value = firstAllowedTab(props.userInfo)
+  } else if (!isFeatureLicensed(activeTab.value, getCachedLicenseState())) {
+    activeTab.value = firstLicensedTab(props.userInfo, getCachedLicenseState())
   }
   carouselData.value = mockData.carouselData
   features.value = mockData.features
   apiKeys.value = mockData.apiKeys
   
-  // 异步加载卡密数据
-  await loadKeys()
+  // 仪表盘统计（卡密列表本身改为服务端分页，只有切到"卡密管理"标签时才由该组件自行加载）
+  await loadDashboardStats()
   
   // 自动轮播
   setInterval(() => {
     nextSlide()
   }, 5000)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('xxgkami-license-changed', onLicenseChanged)
 })
 </script>
 

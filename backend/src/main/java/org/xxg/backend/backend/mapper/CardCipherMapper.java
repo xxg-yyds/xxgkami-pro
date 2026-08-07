@@ -1,13 +1,16 @@
 package org.xxg.backend.backend.mapper;
 
+import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.xxg.backend.backend.entity.CardCipher;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.util.List;
 
 @Repository
 public class CardCipherMapper {
@@ -28,6 +31,31 @@ public class CardCipherMapper {
             cardCipher.getIv(),
             Timestamp.valueOf(cardCipher.getCreateTime())
         );
+    }
+
+    /** 批量插入（配合外层事务，避免大批量生成时逐条插入拖慢速度、且中途失败导致数据不一致）。 */
+    public void batchInsert(List<CardCipher> cardCiphers) {
+        if (cardCiphers == null || cardCiphers.isEmpty()) {
+            return;
+        }
+        String sql = "INSERT INTO card_cipher (card_hash, cipher_data, sign_data, salt, iv, create_time) VALUES (?, ?, ?, ?, ?, ?)";
+        jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+            @Override
+            public void setValues(PreparedStatement ps, int i) throws SQLException {
+                CardCipher c = cardCiphers.get(i);
+                ps.setString(1, c.getCardHash());
+                ps.setString(2, c.getCipherData());
+                ps.setString(3, c.getSignData());
+                ps.setString(4, c.getSalt());
+                ps.setString(5, c.getIv());
+                ps.setTimestamp(6, Timestamp.valueOf(c.getCreateTime()));
+            }
+
+            @Override
+            public int getBatchSize() {
+                return cardCiphers.size();
+            }
+        });
     }
 
     public CardCipher findByCardHash(String cardHash) {

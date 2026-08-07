@@ -190,6 +190,7 @@ const handleLoginSuccess = async (data) => {
     ElMessage.error('登录数据异常，请重试')
     return
   }
+  lastTokenRefreshAt = Date.now()
   if (data.userInfo.role === 'admin') {
     if (!window.location.hash.includes('admin')) {
       window.location.hash = '#/admin'
@@ -223,6 +224,62 @@ const handleSetupFinished = async (payload) => {
     sessionStorage.setItem('prefill_admin_username', payload.adminUsername)
   }
   ElMessage.info('请使用页面显示的管理员账号登录（初始密码多为 123456）')
+}
+
+// 会话保活：主动续期 + 掉线自动退出
+// 访问令牌有效期为 1 小时，此前完全依赖「某个页面恰好发起了新请求触发 401」才会被发现掉线，
+// 导致很多标签页看起来「无响应」而不会自动跳转登录页，只有点开会主动拉数据的页面（如 API 管理）才会提示。
+// 这里改为周期性主动调用 /auth/refresh 续期，并在续期失败（refreshToken 也已失效）时立即退出到登录页。
+const AUTO_REFRESH_INTERVAL_MS = 20 * 60 * 1000 // 20 分钟，早于 1 小时访问令牌有效期
+const REFRESH_MIN_GAP_MS = 5 * 60 * 1000 // 避免短时间内重复请求
+let lastTokenRefreshAt = 0
+let sessionWatchersBound = false
+
+const silentRefreshToken = async ({ force = false } = {}) => {
+  if (!isLoggedIn.value) return
+  const now = Date.now()
+  if (!force && now - lastTokenRefreshAt < REFRESH_MIN_GAP_MS) return
+  const refreshToken = localStorage.getItem('refreshToken')
+  if (!refreshToken) return
+
+  lastTokenRefreshAt = now
+  try {
+    const base = import.meta.env.VITE_API_BASE_URL || '/api'
+    const res = await fetch(`${base}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (data?.success && data.data?.token) {
+      localStorage.setItem('token', data.data.token)
+      if (data.data.refreshToken) {
+        localStorage.setItem('refreshToken', data.data.refreshToken)
+      }
+    } else if (data && data.success === false) {
+      console.warn('[session] 会话续期失败，登录已过期:', data?.message)
+      ElMessage.warning('登录已过期，请重新登录')
+      await handleLogout()
+    }
+  } catch (error) {
+    // 网络抖动等异常不强制退出，避免偶发断网误踢用户
+    console.warn('[session] 会话续期请求异常，稍后重试:', error)
+  }
+}
+
+const bindSessionWatchers = () => {
+  if (sessionWatchersBound) return
+  sessionWatchersBound = true
+
+  setInterval(() => {
+    silentRefreshToken()
+  }, AUTO_REFRESH_INTERVAL_MS)
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      silentRefreshToken()
+    }
+  })
 }
 
 // 处理登出
@@ -397,6 +454,12 @@ const bootstrapApp = async () => {
       await checkMaintenance()
     }
   }, 30000)
+
+  bindSessionWatchers()
+  if (isLoggedIn.value) {
+    // 刷新页面时令牌可能已在后台过期很久，主动续期一次；失败会立即跳转登录页
+    silentRefreshToken({ force: true })
+  }
 }
 
 const handleElectronEnvPassed = async () => {

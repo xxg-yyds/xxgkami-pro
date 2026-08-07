@@ -9,7 +9,10 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3.5+-4FC08D?style=for-the-badge&logo=vue.js&logoColor=white)](https://vuejs.org/)
 [![Vite](https://img.shields.io/badge/Vite-7.1+-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![Element Plus](https://img.shields.io/badge/Element%20Plus-2.11+-409EFF?style=for-the-badge&logo=element&logoColor=white)](https://element-plus.org/)
+[![Electron](https://img.shields.io/badge/Electron-43+-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
+
+**当前版本：网页版 `v1.0.8` · 桌面版 `v1.0.1`（2026-07-06）**
 
 **🔥 采用最新技术栈重构，性能提升300%，用户体验全面升级！**
 
@@ -26,7 +29,7 @@
 
 ## 📦 快速部署指南
 
-本项目提供四种灵活的部署方式，满足不同场景的需求。
+本项目提供五种灵活的部署方式，满足不同场景的需求。
 
 ### 方式一：Linux 一键脚本安装（推荐 🔥）
 
@@ -142,6 +145,51 @@ curl -O https://raw.githubusercontent.com/xxg-yyds/xxgkami-pro/refs/heads/master
 
 ---
 
+### 方式五：Windows 桌面版（Electron）
+
+适用于 Windows 本地一键运行，无需单独部署 Nginx，内置前端静态服务与后端 JAR，适合个人电脑、内网或云桌面场景。
+
+#### 1. 下载安装包
+
+| 渠道 | 说明 |
+|------|------|
+| **GitHub Releases** | 标签 `electron-v1.0.1`，下载 `XXG-KAMI-PRO-Setup-1.0.1.exe` |
+| **Gitee Releases** | 标签 `electron-v1.0.1`，下载 `XXG-KAMI-PRO-Setup-1.0.1.exe` |
+
+> 桌面版版本号与网页业务版独立：当前 **桌面版 v1.0.1**，内置 **网页业务版 v1.0.8**。
+
+#### 2. 环境要求
+
+- Windows 10 / 11（64 位）
+- JDK 20+（桌面版启动前自动检测）
+- MySQL 8.0+（首次运行可在向导中配置连接并在线检测）
+
+#### 3. 使用说明
+
+1. 运行安装程序，按向导完成安装（支持自定义安装目录）。
+2. **首次启动**：检测 Java / MySQL → 配置数据库连接 → 启动前后端服务。
+3. **再次启动**：跳过环境检测页，自动静默拉起后端与前端 HTTP 服务（`127.0.0.1:5174`）。
+4. 支持启动时自动检查桌面版更新，下载安装包后可选择覆盖更新或全新安装。
+
+#### 4. 开发者本地打包
+
+```bash
+# 先编译后端 JAR
+cd backend && mvn -DskipTests package && cd ..
+
+# 打包 Windows NSIS 安装程序（输出至 ../xxgkami-electron-release/）
+npm run build:electron:safe
+```
+
+产物示例：`XXG-KAMI-PRO-Setup-1.0.1.exe`
+
+**桌面版特性：**
+- ✅ 内置 `dist` 与 `backend-0.0.1-SNAPSHOT.jar`，离线可用
+- ✅ 独立 CMD 终端显示前后端日志，8080 端口冲突可一键清理
+- ✅ 系统信息页展示桌面版版本与内置业务版本，支持在线更新
+
+---
+
 ## 📊 功能模块
 
 ### 🎛️ **管理员后台**
@@ -164,6 +212,12 @@ curl -O https://raw.githubusercontent.com/xxg-yyds/xxgkami-pro/refs/heads/master
 - 📊 **状态查询 API** - 实时查询卡密状态和剩余次数/时间
 - 🔔 **WebHook 回调** - 卡密核销实时推送通知
 - 🛡️ **安全认证** - 支持 API Key 签名认证，保障数据安全
+
+### 🖥️ **Windows 桌面版（Electron）**
+- 📦 **一键安装** - NSIS 安装包，内置前后端，无需 Nginx
+- 🔧 **环境向导** - 首次运行检测 Java 20+ / MySQL 8.0+，支持数据库在线测试
+- 🚀 **本地服务** - 前端 HTTP（127.0.0.1:5174）+ 后端 API（8080），独立终端日志
+- 🔄 **在线更新** - 启动时检查桌面版更新，支持下载进度与确认安装
 
 ---
 
@@ -204,6 +258,28 @@ curl -O https://raw.githubusercontent.com/xxg-yyds/xxgkami-pro/refs/heads/master
 ## 🛣️ 开发路线图
 
 ### 📅 更新日志
+
+#### v1.0.1 · 桌面版 (2026-07-06)
+
+**桌面版 v1.0.1 主要更新：**
+- 🔄 环境检测页支持「刷新环境」，安装 Java/MySQL 后可重新检测
+- 📥 安装包重复下载检测：已存在时提示「已下载」，支持查看并安装或强制重新下载
+- 📂 下载完成区新增「打开文件所在位置」「执行安装」快捷操作
+- 🔒 MySQL 连接门禁：须「检测连接状态」成功后才可进入下一步
+
+#### v1.0.8 · 网页版 / v1.0.0 · 桌面版 (2026-07-04)
+
+**网页版 v1.0.8 主要更新：**
+- 🔐 新增自助解绑「原设备解绑」、多管理员与权限管理、操作日志
+- 📥 新增卡密 Excel 导入、永久卡密、API 开放中心独立页面与开放平台 Token
+- 🌐 概览页服务器物理位置探测、共创使用者名单、AES-256-CBC 全局加解密
+- 🖥️ **新增 Electron 桌面版**（Windows NSIS），详见下方桌面版说明
+
+**桌面版 v1.0.0 首次发布：**
+- 📦 Windows 安装包 `XXG-KAMI-PRO-Setup-1.0.0.exe`，内置前端 dist 与后端 JAR
+- 🔧 首次运行环境检测（Java / MySQL），MySQL 连接配置持久化
+- 🚀 前端 HTTP 静态服务 + 独立 CMD 终端，8080 端口冲突一键清理
+- 🔄 启动时自动检查桌面版更新，支持覆盖更新 / 全新安装
 
 #### v1.0.2 (2026-02-09)
 - 🐛 **注册修复**：修复用户注册时因邮件配置缺失导致的 500 错误，优化异常处理逻辑。
@@ -324,6 +400,6 @@ curl -O https://raw.githubusercontent.com/xxg-yyds/xxgkami-pro/refs/heads/master
 
 ---
 
-*© 2025 小小怪卡密验证系统. All rights reserved.*
+*© 2026 小小怪卡密验证系统 · 网页版 v1.0.8 · 桌面版 v1.0.1. All rights reserved.*
 
 </div>

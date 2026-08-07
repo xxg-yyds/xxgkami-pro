@@ -73,8 +73,16 @@ public class CardController {
             String creatorType = "admin";
 
             String durationUnit = request.getDurationUnit() != null ? request.getDurationUnit() : "days";
-            if ("time".equals(request.getCardType()) && !CardService.isPermanentUnit(durationUnit)) {
+            boolean isTimeCountCard = "time_count".equals(request.getCardType());
+            if (("time".equals(request.getCardType()) || isTimeCountCard) && !CardService.isPermanentUnit(durationUnit)) {
                 CardService.validateDurationForUnit(request.getDuration(), durationUnit);
+            }
+            if (isTimeCountCard) {
+                int singleDuration = request.getSingleDuration() != null ? request.getSingleDuration() : 0;
+                CardService.validateTimeCountRatio(request.getDuration(), singleDuration);
+                if (request.getUsesPerCycle() == null || request.getUsesPerCycle() <= 0) {
+                    throw new RuntimeException("单个时长内使用次数须为正整数");
+                }
             }
 
             List<Card> cards;
@@ -98,7 +106,9 @@ public class CardController {
                         durationUnit,
                         request.getRequireDeviceUnbind(),
                         request.getUnbindCooldownHours(),
-                        request.getUnbindMaxCount()
+                        request.getUnbindMaxCount(),
+                        request.getSingleDuration(),
+                        request.getUsesPerCycle()
                 );
             } else {
                 String encType = request.getEncryptionType();
@@ -122,7 +132,9 @@ public class CardController {
                         durationUnit,
                         request.getRequireDeviceUnbind(),
                         request.getUnbindCooldownHours(),
-                        request.getUnbindMaxCount()
+                        request.getUnbindMaxCount(),
+                        request.getSingleDuration(),
+                        request.getUsesPerCycle()
                 );
             }
             adminLogService.log(admin, "card_create", "创建卡密 " + cards.size() + " 条", ClientIpUtils.resolve(httpRequest));
@@ -170,8 +182,16 @@ public class CardController {
                 request.setManualCardKeys(keys);
 
                 String durationUnit = request.getDurationUnit() != null ? request.getDurationUnit() : "days";
-                if ("time".equals(request.getCardType()) && !CardService.isPermanentUnit(durationUnit)) {
+                boolean isTimeCountCard = "time_count".equals(request.getCardType());
+                if (("time".equals(request.getCardType()) || isTimeCountCard) && !CardService.isPermanentUnit(durationUnit)) {
                     CardService.validateDurationForUnit(request.getDuration(), durationUnit);
+                }
+                if (isTimeCountCard) {
+                    int singleDuration = request.getSingleDuration() != null ? request.getSingleDuration() : 0;
+                    CardService.validateTimeCountRatio(request.getDuration(), singleDuration);
+                    if (request.getUsesPerCycle() == null || request.getUsesPerCycle() <= 0) {
+                        throw new RuntimeException("单个时长内使用次数须为正整数");
+                    }
                 }
                 cards = cardService.createSimpleCards(
                         keys.size(),
@@ -192,7 +212,9 @@ public class CardController {
                         durationUnit,
                         request.getRequireDeviceUnbind(),
                         request.getUnbindCooldownHours(),
-                        request.getUnbindMaxCount()
+                        request.getUnbindMaxCount(),
+                        request.getSingleDuration(),
+                        request.getUsesPerCycle()
                 );
             }
             adminLogService.log(admin, "card_import", "导入卡密 " + cards.size() + " 条", ClientIpUtils.resolve(httpRequest));
@@ -216,6 +238,45 @@ public class CardController {
             adminContextService.requirePermission(AdminPermissions.KEYS);
             List<Card> cards = cardService.getAllCards();
             return ResponseEntity.ok(Map.of("success", true, "data", cards));
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.internalServerError().body(Map.of("success", false, "message", e.getMessage()));
+        }
+    }
+
+    /**
+     * 管理员分页获取卡密（真正的服务端分页：只返回当页数据，卡密量大时不再一次性传输全部）。
+     */
+    @GetMapping("/admin/page")
+    public ResponseEntity<Map<String, Object>> getCardsPage(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(defaultValue = "all") String storageScope,
+            @RequestParam(defaultValue = "card_key") String searchField,
+            @RequestParam(required = false) String keyword) {
+        try {
+            adminContextService.requirePermission(AdminPermissions.KEYS);
+            return ResponseEntity.ok(cardService.getCardsPage(page, pageSize, storageScope, searchField, keyword));
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.internalServerError().body(Map.of("success", false, "message", e.getMessage()));
+        }
+    }
+
+    /**
+     * 跨分页批量勾选专用：按当前筛选条件返回命中的 {id, storage_type} 列表（"选中已过期的" /
+     * "选中已使用的" 等操作使用），不返回完整卡密数据。
+     */
+    @GetMapping("/admin/ids-by-filter")
+    public ResponseEntity<Map<String, Object>> getIdsByFilter(
+            @RequestParam(defaultValue = "all") String storageScope,
+            @RequestParam(defaultValue = "card_key") String searchField,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String condition) {
+        try {
+            adminContextService.requirePermission(AdminPermissions.KEYS);
+            List<Map<String, Object>> ids = cardService.findIdsByFilter(storageScope, searchField, keyword, condition);
+            return ResponseEntity.ok(Map.of("success", true, "data", ids));
         } catch (Exception e) {
             e.printStackTrace();
             return ResponseEntity.internalServerError().body(Map.of("success", false, "message", e.getMessage()));
@@ -578,13 +639,21 @@ public class CardController {
         @JsonProperty("manual_card_keys")
         private List<String> manualCardKeys;
 
-        /** 简单卡密自动递增前缀（可选，如 VIP → VIP0001） */
+        /** 简单卡密分组前缀（可选，如 VIP → VIP-4K9X-QR3P-7ZTM） */
         @JsonProperty("key_prefix")
         private String keyPrefix;
 
         /** 逐条导入明细（含类型、时长/次数）；优先于 manual_card_keys */
         @JsonProperty("import_items")
         private List<ImportCardItem> importItems;
+
+        /** 时间+次数卡专用：单个时长（与 duration_unit 同单位），须为 duration 的因数 */
+        @JsonProperty("single_duration")
+        private Integer singleDuration;
+
+        /** 时间+次数卡专用：单个时长窗口内允许使用的次数上限 */
+        @JsonProperty("uses_per_cycle")
+        private Integer usesPerCycle;
 
         // Getters and Setters
         public int getCount() { return count; }
@@ -643,6 +712,12 @@ public class CardController {
 
         public List<ImportCardItem> getImportItems() { return importItems; }
         public void setImportItems(List<ImportCardItem> importItems) { this.importItems = importItems; }
+
+        public Integer getSingleDuration() { return singleDuration; }
+        public void setSingleDuration(Integer singleDuration) { this.singleDuration = singleDuration; }
+
+        public Integer getUsesPerCycle() { return usesPerCycle; }
+        public void setUsesPerCycle(Integer usesPerCycle) { this.usesPerCycle = usesPerCycle; }
     }
 
     public static class ImportCardItem {
@@ -660,6 +735,14 @@ public class CardController {
         @JsonProperty("total_count")
         private int totalCount;
 
+        /** 时间+次数卡专用：单个时长（与 duration_unit 同单位） */
+        @JsonProperty("single_duration")
+        private int singleDuration;
+
+        /** 时间+次数卡专用：单个时长窗口内允许使用的次数上限 */
+        @JsonProperty("uses_per_cycle")
+        private int usesPerCycle;
+
         public String getCardKey() { return cardKey; }
         public void setCardKey(String cardKey) { this.cardKey = cardKey; }
 
@@ -674,5 +757,11 @@ public class CardController {
 
         public int getTotalCount() { return totalCount; }
         public void setTotalCount(int totalCount) { this.totalCount = totalCount; }
+
+        public int getSingleDuration() { return singleDuration; }
+        public void setSingleDuration(int singleDuration) { this.singleDuration = singleDuration; }
+
+        public int getUsesPerCycle() { return usesPerCycle; }
+        public void setUsesPerCycle(int usesPerCycle) { this.usesPerCycle = usesPerCycle; }
     }
 }

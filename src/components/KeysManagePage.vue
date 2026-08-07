@@ -3,7 +3,7 @@
     <div class="section-header">
       <h2>卡密管理</h2>
       <div class="header-actions">
-        <button class="btn-secondary" @click="showExportModal = true">
+        <button class="btn-secondary" @click="openExportModal">
           <i class="fas fa-file-export"></i>
           导出数据
         </button>
@@ -45,16 +45,16 @@
         </button>
       </div>
       <p class="toolbar-meta">
-        当前列表：<strong>{{ filteredKeys.length }}</strong> 条
+        当前列表：<strong>{{ totalItems }}</strong> 条
         <template v-if="searchQuery || searchStorageScope !== 'all'">
           （已筛选<template v-if="searchStorageScope !== 'all'">·{{ searchStorageScopeLabel }}</template><template v-if="searchQuery">·{{ searchTypeLabel }}</template>）
         </template>
         <span class="toolbar-divider">|</span>
-        全库共计 {{ props.keys?.length || 0 }} 条
+        全库共计 {{ grandTotal }} 条
       </p>
     </div>
 
-    <div class="toolbar-bulk" v-if="filteredKeys.length > 0">
+    <div class="toolbar-bulk" v-if="totalItems > 0">
       <button
         type="button"
         class="btn-danger bulk-delete-btn"
@@ -128,7 +128,10 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-if="filteredKeys.length === 0">
+          <tr v-if="listLoading">
+            <td colspan="11" class="empty-table-hint">加载中...</td>
+          </tr>
+          <tr v-else-if="paginatedKeys.length === 0">
             <td colspan="11" class="empty-table-hint">
               {{ searchQuery ? emptyFilterHint : '暂无卡密数据' }}
             </td>
@@ -178,6 +181,20 @@
                   {{ formatTimeCardRemaining(key) }}
                 </span>
                 <span v-else class="time-spec">{{ formatDurationSpec(key) }}·未激活</span>
+              </template>
+              <template v-else-if="key.card_type === 'time_count'">
+                <div class="time-count-cell">
+                  <span
+                    v-if="key.expire_time"
+                    :class="['time-countdown', { 'is-expired': isTimeCardExpired(key) }]"
+                  >
+                    {{ formatTimeCardRemaining(key) }}
+                  </span>
+                  <span v-else class="time-spec">{{ formatDurationSpec(key) }}·未激活</span>
+                  <span v-if="key.expire_time && !isTimeCardExpired(key)" class="cycle-window-text">
+                    {{ formatCycleWindowText(key) }}
+                  </span>
+                </div>
               </template>
               <template v-else>{{ key.remaining_count }} 次</template>
             </td>
@@ -375,9 +392,10 @@
 
             <div class="export-layout-right preview-section">
               <h4>数据预览</h4>
-              <p class="preview-meta">前 5 条 · 共 {{ keysForExport.length }} 条符合条件</p>
+              <p v-if="exportSourceLoading" class="preview-meta">正在加载全部卡密数据…</p>
+              <p v-else class="preview-meta">前 5 条 · 共 {{ keysForExport.length }} 条符合条件</p>
               <div class="preview-table-container">
-                <table v-if="previewData.length" class="preview-table">
+                <table v-if="!exportSourceLoading && previewData.length" class="preview-table">
                   <thead>
                     <tr>
                       <th v-for="colKey in selectedColumns" :key="colKey">
@@ -393,14 +411,14 @@
                     </tr>
                   </tbody>
                 </table>
-                <div v-else class="preview-empty">当前筛选条件下暂无数据</div>
+                <div v-else-if="!exportSourceLoading" class="preview-empty">当前筛选条件下暂无数据</div>
               </div>
             </div>
           </div>
         </div>
         <div class="modal-actions">
           <button class="btn-secondary" @click="showExportModal = false">取消</button>
-          <button class="btn-primary" @click="exportData" :disabled="selectedColumns.length === 0 || exporting">
+          <button class="btn-primary" @click="exportData" :disabled="selectedColumns.length === 0 || exporting || exportSourceLoading">
             <i class="fas" :class="exporting ? 'fa-spinner fa-spin' : 'fa-file-export'"></i>
             {{ exporting ? '导出中...' : '确认导出' }}
           </button>
@@ -493,10 +511,11 @@
             <select v-model="editingKey.card_type">
               <option value="time">时间卡密</option>
               <option value="count">次数卡密</option>
+              <option value="time_count">时间+次数卡</option>
             </select>
           </div>
-          <div class="form-group" v-if="editingKey.card_type === 'time'">
-            <label>持续时长</label>
+          <div class="form-group" v-if="editingKey.card_type === 'time' || editingKey.card_type === 'time_count'">
+            <label>{{ editingKey.card_type === 'time_count' ? '总时长' : '持续时长' }}</label>
             <div class="duration-input-row">
               <input
                 v-if="editingKey.duration_unit !== 'permanent'"
@@ -508,10 +527,25 @@
               <select v-model="editingKey.duration_unit">
                 <option value="days">天</option>
                 <option value="hours">小时</option>
-                <option value="permanent">永久</option>
+                <option value="permanent" v-if="editingKey.card_type !== 'time_count'">永久</option>
               </select>
             </div>
           </div>
+          <template v-if="editingKey.card_type === 'time_count'">
+            <div class="form-group">
+              <label>单个时长（{{ editingKey.duration_unit === 'hours' ? '小时' : '天' }}）</label>
+              <input type="number" v-model.number="editingKey.single_duration" min="1" />
+            </div>
+            <div class="form-group">
+              <label>单个时长内可用次数</label>
+              <input type="number" v-model.number="editingKey.uses_per_cycle" min="1" />
+            </div>
+            <small class="form-hint" :class="{ 'form-hint--error': !isTimeCountRatioValid(editingKey.duration, editingKey.single_duration) }">
+              总时长须是单个时长的整数倍（如总时长 9，单个时长可为 1、3、9）。
+              <template v-if="!isTimeCountRatioValid(editingKey.duration, editingKey.single_duration)">当前配置不符合，请调整。</template>
+              保存后将重置当前使用窗口计数。
+            </small>
+          </template>
           <div class="form-group" v-if="editingKey.card_type === 'count'">
             <label>总次数</label>
             <input type="number" v-model="editingKey.total_count" min="1" max="10000" />
@@ -520,7 +554,7 @@
             <label>剩余次数</label>
             <input type="number" v-model="editingKey.remaining_count" min="0" :max="editingKey.total_count" />
           </div>
-          <div class="form-group adjust-group">
+          <div class="form-group adjust-group" v-if="editingKey.card_type !== 'time_count'">
             <label>{{ editingKey.card_type === 'time' ? '加时 / 扣时（可选）' : '加次 / 扣次（可选）' }}</label>
             <div class="adjust-row">
               <select v-model="editingKey.adjust_direction">
@@ -685,7 +719,7 @@
           <p class="batch-adjust-scope">
             作用范围：
             <strong v-if="selectedIds.length">已勾选 {{ selectedIds.length }} 条</strong>
-            <strong v-else>全库 {{ props.keys?.length || 0 }} 条</strong>
+            <strong v-else>全库 {{ grandTotal }} 条</strong>
             <span class="form-hint">（时间卡按小时/天，次数卡按「次」；不匹配类型自动跳过）</span>
           </p>
           <div class="form-group">
@@ -747,6 +781,7 @@
                   <select v-model="newKey.card_type">
                     <option value="time">时间卡密</option>
                     <option value="count">次数卡密</option>
+                    <option value="time_count">时间+次数卡</option>
                   </select>
                 </div>
               </div>
@@ -755,7 +790,7 @@
                 class="form-row"
                 :class="{
                   'form-row-3': !newKey.use_encrypted && newKey.card_type === 'count',
-                  'form-row-2': (!newKey.use_encrypted && newKey.card_type === 'time') || (newKey.use_encrypted && newKey.card_type === 'count')
+                  'form-row-2': (!newKey.use_encrypted && newKey.card_type !== 'count') || (newKey.use_encrypted && newKey.card_type === 'count')
                 }"
               >
                 <div v-if="!newKey.use_encrypted" class="form-group form-group-compact">
@@ -784,8 +819,8 @@
                 </div>
               </div>
 
-              <div v-if="newKey.card_type === 'time'" class="form-group form-group-compact create-duration-field">
-                <label>持续时长</label>
+              <div v-if="newKey.card_type === 'time' || newKey.card_type === 'time_count'" class="form-group form-group-compact create-duration-field">
+                <label>{{ newKey.card_type === 'time_count' ? '总时长' : '持续时长' }}</label>
                 <div class="duration-input-row">
                   <input
                     v-if="newKey.duration_unit !== 'permanent'"
@@ -797,10 +832,27 @@
                   <select v-model="newKey.duration_unit">
                     <option value="days">天</option>
                     <option value="hours">小时</option>
-                    <option value="permanent">永久</option>
+                    <option value="permanent" v-if="newKey.card_type !== 'time_count'">永久</option>
                   </select>
                 </div>
               </div>
+
+              <template v-if="newKey.card_type === 'time_count'">
+                <div class="form-row form-row-2">
+                  <div class="form-group form-group-compact">
+                    <label>单个时长（{{ newKey.duration_unit === 'hours' ? '小时' : '天' }}）</label>
+                    <input type="number" v-model.number="newKey.single_duration" min="1" />
+                  </div>
+                  <div class="form-group form-group-compact">
+                    <label>单个时长内可用次数</label>
+                    <input type="number" v-model.number="newKey.uses_per_cycle" min="1" />
+                  </div>
+                </div>
+                <small class="form-hint" :class="{ 'form-hint--error': !isTimeCountRatioValid(newKey.duration, newKey.single_duration) }">
+                  总时长须是单个时长的整数倍（如总时长 9，单个时长可为 1、3、9）。
+                  <template v-if="!isTimeCountRatioValid(newKey.duration, newKey.single_duration)">当前配置不符合，请调整。</template>
+                </small>
+              </template>
 
               <div v-if="newKey.card_type === 'time'" class="form-group form-group-compact">
                 <label>允许重复验证</label>
@@ -821,7 +873,7 @@
                     </span>
                     <span class="stack-toggle-copy">
                       <span class="stack-toggle-title">手动输入卡密</span>
-                      <span class="stack-toggle-desc">按生成数量逐行填写；关闭则按序号自动递增（不与库内重复）。</span>
+                      <span class="stack-toggle-desc">按生成数量逐行填写；关闭则自动生成 4-4-4-4 分组随机卡密（不与库内重复）。</span>
                     </span>
                   </label>
                 </div>
@@ -899,9 +951,9 @@
                   v-model.trim="newKey.key_prefix"
                   type="text"
                   maxlength="64"
-                  placeholder="如 VIP，后面自动递增数字"
+                  placeholder="如 VIP，将作为首个分组，如 VIP-4K9X-QR3P-7ZTM"
                 />
-                <small class="form-hint">自动按「前缀 + 递增序号」生成，并与库内已有卡密查重。</small>
+                <small class="form-hint">自动生成「大写字母+数字」的 4-4-4-4 分组式随机卡密（如 4K9X-QR3P-7ZTM-9WLB），并与库内已有卡密查重；填写前缀则作为首个分组。</small>
               </div>
 
               <div v-if="!newKey.use_encrypted && newKey.manual_mode" class="form-group form-group-compact create-form-full">
@@ -947,10 +999,6 @@ import {
   processCardExportData,
 } from '../utils/cardExport.js'
 
-const props = defineProps({
-  keys: Array
-})
-
 const emit = defineEmits([
   'create-keys',
   'import-keys',
@@ -976,6 +1024,10 @@ onUnmounted(() => {
   if (countdownTimer) {
     clearInterval(countdownTimer)
     countdownTimer = null
+  }
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
   }
 })
 
@@ -1011,6 +1063,45 @@ const formatTimeCardRemaining = (key) => {
   return `${pad2(h)}:${pad2(m)}:${pad2(s)}`
 }
 
+/**
+ * 时间+次数卡：根据激活时间/单个时长/单周期次数，现算当前应处于哪个固定窗口，
+ * 并结合已持久化的窗口起点/窗口已用次数，得出「本窗口剩余次数」与「距下次重置」。
+ * 纯前端展示计算，不做任何持久化；与后端 CardService#resolveCycleWindow 保持同一套语义。
+ */
+const resolveCycleWindowDisplay = (key) => {
+  const useTimeMs = key?.use_time ? new Date(key.use_time).getTime() : null
+  const singleDuration = Number(key?.single_duration) || 0
+  const usesPerCycle = Number(key?.uses_per_cycle) || 0
+  if (!Number.isFinite(useTimeMs) || useTimeMs == null || singleDuration <= 0 || usesPerCycle <= 0) {
+    return null
+  }
+  const unitMs = key?.duration_unit === 'hours' ? 3600000 : 86400000
+  const singleDurationMs = singleDuration * unitMs
+  const elapsed = Math.max(0, nowMs.value - useTimeMs)
+  const windowIndex = Math.floor(elapsed / singleDurationMs)
+  const windowStartMs = useTimeMs + windowIndex * singleDurationMs
+  const windowEndMs = windowStartMs + singleDurationMs
+  const persistedStartMs = key?.cycle_start_time ? new Date(key.cycle_start_time).getTime() : null
+  const isSameWindow = Number.isFinite(persistedStartMs) && Math.abs(persistedStartMs - windowStartMs) < 1000
+  const usedInWindow = isSameWindow ? Number(key?.cycle_use_count) || 0 : 0
+  return {
+    remaining: Math.max(0, usesPerCycle - usedInWindow),
+    total: usesPerCycle,
+    resetMs: Math.max(0, windowEndMs - nowMs.value)
+  }
+}
+
+const formatCycleWindowText = (key) => {
+  const info = resolveCycleWindowDisplay(key)
+  if (!info) return ''
+  const totalSec = Math.floor(info.resetMs / 1000)
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  const resetText = h > 0 ? `${h}时${pad2(m)}分后重置` : `${pad2(m)}:${pad2(s)} 后重置`
+  return `本时段剩 ${info.remaining}/${info.total} 次 · ${resetText}`
+}
+
 const showCreateKeyModal = ref(false)
 const showEditKeyModal = ref(false)
 const showBatchAdjustModal = ref(false)
@@ -1029,6 +1120,9 @@ const importForm = reactive({
   allow_self_unbind: false
 })
 const exporting = ref(false)
+/** 导出弹窗打开时按需拉取的全量数据（仅在弹窗生命周期内使用，不常驻内存） */
+const exportSourceKeys = ref([])
+const exportSourceLoading = ref(false)
 const exportFormat = ref('xlsx')
 /** all | unused | used — 导出时筛选未使用 / 已使用（含暂停） */
 const exportUsageScope = ref('all')
@@ -1085,30 +1179,29 @@ const exportStorageScopeOptions = EXPORT_STORAGE_SCOPE_OPTIONS
 const exportUsageScopeOptions = EXPORT_USAGE_SCOPE_OPTIONS
 const exportFormatOptions = EXPORT_FORMAT_OPTIONS
 
-const filteredKeys = computed(() => {
-  let list = props.keys || []
+/**
+ * 与列表顶部搜索框语义一致的过滤逻辑，供"导出数据"在拿到全量数据后二次筛选使用
+ * （列表本身已改为服务端分页/搜索，不再需要对全量数据做前端过滤）。
+ */
+const applySearchFilter = (list) => {
+  let result = list || []
   if (searchStorageScope.value === 'simple') {
-    list = list.filter((k) => isSimpleCard(k))
+    result = result.filter((k) => isSimpleCard(k))
   } else if (searchStorageScope.value === 'encrypted') {
-    list = list.filter((k) => !isSimpleCard(k))
+    result = result.filter((k) => !isSimpleCard(k))
   }
   const q = (searchQuery.value || '').trim().toLowerCase()
-  if (!q) return list
+  if (!q) return result
   const field = searchType.value
-  return list.filter((k) => getSearchFieldValue(k, field).toLowerCase().includes(q))
-})
+  return result.filter((k) => getSearchFieldValue(k, field).toLowerCase().includes(q))
+}
 
-/** 勾选 id，用于表格与导出范围独立 */
+/** 勾选 id，用于表格与导出范围独立；跨分页保留，筛选条件变化时清空（见下方 watch） */
 const selectedIds = ref([])
 const selectedIdSet = computed(() => new Set(selectedIds.value))
 
-watch(filteredKeys, (list) => {
-  const keys = new Set((list ?? []).map((k) => rowSelectKey(k)))
-  selectedIds.value = selectedIds.value.filter((sk) => keys.has(sk))
-})
-
 const keysForExport = computed(() => {
-  return filterCardsForExport(filteredKeys.value, {
+  return filterCardsForExport(applySearchFilter(exportSourceKeys.value), {
     storageScope: exportStorageScope.value,
     usageScope: exportUsageScope.value,
     createDateStart: exportCreateDateStart.value,
@@ -1121,6 +1214,24 @@ const previewData = computed(() => {
   if (!src.length) return []
   return processCardExportData(src.slice(0, 5), selectedColumns.value, formatDate)
 })
+
+/** 打开导出弹窗时才按需拉取一次全量数据，避免像之前那样常驻加载整份卡密列表 */
+const openExportModal = async () => {
+  showExportModal.value = true
+  exportSourceLoading.value = true
+  try {
+    const result = await cardApi.getAllCards()
+    exportSourceKeys.value = result.success ? (result.data || []) : []
+    if (!result.success) {
+      ElMessage.error(result.message || '加载导出数据失败')
+    }
+  } catch (e) {
+    exportSourceKeys.value = []
+    ElMessage.error('加载导出数据失败: ' + (e.message || '未知错误'))
+  } finally {
+    exportSourceLoading.value = false
+  }
+}
 
 const IMPORT_HEADER_KEY = new Set(['卡密', 'card_key', 'key'])
 const IMPORT_HEADER_TYPE = new Set(['类型', 'card_type', 'type'])
@@ -1457,14 +1568,81 @@ const exportData = async () => {
   }
 }
 
-// 分页相关状态
+// 分页相关状态（真正的服务端分页：当前页数据 rows 来自后端，不再是本地切片）
 const currentPage = ref(1)
 const pageSize = ref(10)
 const jumpPage = ref(1)
+const rows = ref([])
+const totalItems = ref(0)
+const listLoading = ref(false)
+/** 全库总数（不受当前搜索/筛选影响），仅用于"全库共计"/"全库操作"提示文案 */
+const grandTotal = ref(0)
 
-watch([searchQuery, searchType, searchStorageScope], () => {
+const fetchPage = async () => {
+  listLoading.value = true
+  try {
+    const result = await cardApi.getCardsPage({
+      page: currentPage.value,
+      pageSize: pageSize.value,
+      storageScope: searchStorageScope.value,
+      searchField: searchType.value,
+      keyword: searchQuery.value
+    })
+    if (result.success) {
+      rows.value = result.data || []
+      totalItems.value = result.total || 0
+    } else {
+      ElMessage.error(result.message || '加载卡密列表失败')
+    }
+  } catch (e) {
+    ElMessage.error('加载卡密列表失败: ' + (e.message || '未知错误'))
+  } finally {
+    listLoading.value = false
+  }
+}
+
+const fetchGrandTotal = async () => {
+  try {
+    const result = await cardApi.getCardsPage({ page: 1, pageSize: 1, storageScope: 'all', searchField: 'card_key', keyword: '' })
+    if (result.success) {
+      grandTotal.value = result.total || 0
+    }
+  } catch (e) {
+    // 全库统计仅用于展示，静默失败不影响主流程
+  }
+}
+
+/** 供父组件（Dashboard.vue）在增删改成功后调用，只刷新当前页而非重新拉全量 */
+const reload = async () => {
+  await Promise.all([fetchPage(), fetchGrandTotal()])
+}
+
+defineExpose({ reload })
+
+let searchDebounceTimer = null
+watch(searchQuery, () => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(() => {
+    currentPage.value = 1
+    jumpPage.value = 1
+    clearSelection()
+    fetchPage()
+  }, 400)
+})
+
+watch([searchType, searchStorageScope], () => {
   currentPage.value = 1
   jumpPage.value = 1
+  clearSelection()
+  fetchPage()
+})
+
+watch(currentPage, () => {
+  fetchPage()
+})
+
+onMounted(() => {
+  reload()
 })
 
 const newKey = reactive({
@@ -1485,7 +1663,9 @@ const newKey = reactive({
   allow_self_unbind: false,
   require_device_unbind: false,
   unbind_cooldown_hours: 0,
-  unbind_max_count: 0
+  unbind_max_count: 0,
+  single_duration: 1,
+  uses_per_cycle: 1
 })
 
 const editingKey = reactive({
@@ -1510,8 +1690,20 @@ const editingKey = reactive({
   storage_type: 'encrypted',
   adjust_direction: 'add',
   adjust_unit: 'days',
-  adjust_amount: 0
+  adjust_amount: 0,
+  single_duration: 1,
+  uses_per_cycle: 1
 })
+
+/** 时间+次数卡校验：总时长须为单个时长的正整数倍，二者均须为正整数 */
+const isTimeCountRatioValid = (totalDuration, singleDuration) => {
+  const total = Number(totalDuration)
+  const single = Number(singleDuration)
+  if (!Number.isInteger(total) || !Number.isInteger(single) || total <= 0 || single <= 0) {
+    return false
+  }
+  return total % single === 0
+}
 
 const batchAdjustForm = reactive({
   adjust_direction: 'add',
@@ -1531,18 +1723,11 @@ const rowSelectKey = (key) => `${key.storage_type || 'encrypted'}:${key.id}`
 
 const getEncryptLabel = (key) => (isSimpleCard(key) ? '简单' : '加密')
 
-// 计算属性
-const totalItems = computed(() => filteredKeys.value?.length ?? 0)
+// 计算属性（totalItems 来自服务端分页返回的 total，不再是本地数组长度）
 const totalPages = computed(() => Math.max(1, Math.ceil(totalItems.value / pageSize.value)))
 
-// 当前页显示的数据
-const paginatedKeys = computed(() => {
-  const list = filteredKeys.value || []
-  if (!list.length) return []
-  const start = (currentPage.value - 1) * pageSize.value
-  const end = start + pageSize.value
-  return list.slice(start, end)
-})
+// 当前页显示的数据：直接是服务端返回的当页数据，不再做本地切片
+const paginatedKeys = computed(() => rows.value || [])
 
 const pageAllSelected = computed(() => {
   const rows = paginatedKeys.value
@@ -1595,27 +1780,39 @@ const clearSelection = () => {
   selectedIds.value = []
 }
 
-const selectExpiredInFiltered = () => {
-  const extras = filteredKeys.value
-    .filter((k) => k.card_type === 'time' && isTimeCardExpired(k))
-    .map((k) => rowSelectKey(k))
-  if (!extras.length) {
-    ElMessage.info('当前列表中没有已到期的时间卡')
-    return
+/**
+ * 服务端分页后前端只有当页数据，"选中已过期的" / "选中已使用的" 这类跨分页批量勾选
+ * 需要问后端要命中当前筛选条件的全部 id（只返回 id + storage_type，不含完整卡密数据）。
+ */
+const selectIdsByCondition = async (condition, emptyHint, successLabel) => {
+  try {
+    const result = await cardApi.getIdsByFilter({
+      storageScope: searchStorageScope.value,
+      searchField: searchType.value,
+      keyword: searchQuery.value,
+      condition
+    })
+    if (!result.success) {
+      ElMessage.error(result.message || '查询失败')
+      return
+    }
+    const extras = (result.data || []).map((r) => rowSelectKey(r))
+    if (!extras.length) {
+      ElMessage.info(emptyHint)
+      return
+    }
+    mergeIntoSelection(extras)
+    ElMessage.success(`已勾选${successLabel} ${extras.length} 条`)
+  } catch (e) {
+    ElMessage.error('查询失败: ' + (e.message || '未知错误'))
   }
-  mergeIntoSelection(extras)
-  ElMessage.success(`已勾选已到期的时间卡 ${extras.length} 条`)
 }
 
-const selectUsedInFiltered = () => {
-  const extras = filteredKeys.value.filter((k) => Number(k.status) !== 0).map((k) => rowSelectKey(k))
-  if (!extras.length) {
-    ElMessage.info('当前列表中没有「已使用 / 暂停 / 已合并」的卡密')
-    return
-  }
-  mergeIntoSelection(extras)
-  ElMessage.success(`已勾选 ${extras.length} 条非「未使用」卡密`)
-}
+const selectExpiredInFiltered = () =>
+  selectIdsByCondition('expired', '当前列表中没有已到期的时间卡', '已到期的时间卡')
+
+const selectUsedInFiltered = () =>
+  selectIdsByCondition('used', '当前列表中没有「已使用 / 暂停 / 已合并」的卡密', '非「未使用」卡密')
 
 const batchDeleteSelected = async () => {
   const selected = [...selectedIds.value]
@@ -1660,7 +1857,7 @@ const batchUnbindKeys = async () => {
   const hasSelection = selectedIds.value.length > 0
   const targetLabel = hasSelection
     ? `选中的 ${selectedIds.value.length} 条`
-    : `全库 ${props.keys?.length || 0} 条`
+    : `全库 ${grandTotal.value} 条`
   try {
     await ElMessageBox.confirm(
       `确定对${targetLabel}卡密解绑机器码？仅已绑定设备码的会被清空，未绑定的不受影响。`,
@@ -1693,7 +1890,7 @@ const confirmBatchAdjust = async () => {
   const hasSelection = selectedIds.value.length > 0
   const targetLabel = hasSelection
     ? `选中的 ${selectedIds.value.length} 条`
-    : `全库 ${props.keys?.length || 0} 条`
+    : `全库 ${grandTotal.value} 条`
   const unitLabel =
     batchAdjustForm.adjust_unit === 'hours'
       ? '小时'
@@ -1809,7 +2006,8 @@ const formatTableDate = (dateString) => {
 const getCardTypeText = (cardType) => {
   const typeMap = {
     time: '时间卡密',
-    count: '次数卡密'
+    count: '次数卡密',
+    time_count: '时间+次数卡'
   }
   return typeMap[cardType] || cardType
 }
@@ -1848,6 +2046,18 @@ const createKeys = () => {
     if (isPermanentDurationUnit(keyData.duration_unit)) {
       keyData.duration = 0
       keyData.stack_time_if_same_machine = false
+    }
+  }
+  if (keyData.card_type === 'time_count') {
+    keyData.total_count = 0
+    keyData.stack_time_if_same_machine = false
+    if (!isTimeCountRatioValid(keyData.duration, keyData.single_duration)) {
+      ElMessage.warning('时长不符合：总时长须是单个时长的整数倍')
+      return
+    }
+    if (!Number(keyData.uses_per_cycle) || Number(keyData.uses_per_cycle) <= 0) {
+      ElMessage.warning('单个时长内使用次数须为正整数')
+      return
     }
   }
   if (keyData.use_encrypted) {
@@ -1889,6 +2099,8 @@ const createKeys = () => {
   newKey.require_device_unbind = false
   newKey.unbind_cooldown_hours = 0
   newKey.unbind_max_count = 0
+  newKey.single_duration = 1
+  newKey.uses_per_cycle = 1
 }
 
 const editKey = (key) => {
@@ -1918,17 +2130,29 @@ const editKey = (key) => {
     storage_type: key.storage_type || 'encrypted',
     adjust_direction: 'add',
     adjust_unit: key.card_type === 'count' ? 'times' : 'days',
-    adjust_amount: 0
+    adjust_amount: 0,
+    single_duration: key.single_duration != null && key.single_duration > 0 ? Number(key.single_duration) : 1,
+    uses_per_cycle: key.uses_per_cycle != null && key.uses_per_cycle > 0 ? Number(key.uses_per_cycle) : 1
   })
   showEditKeyModal.value = true
 }
 
 const updateKey = () => {
+  if (editingKey.card_type === 'time_count') {
+    if (!isTimeCountRatioValid(editingKey.duration, editingKey.single_duration)) {
+      ElMessage.warning('时长不符合：总时长须是单个时长的整数倍')
+      return
+    }
+    if (!Number(editingKey.uses_per_cycle) || Number(editingKey.uses_per_cycle) <= 0) {
+      ElMessage.warning('单个时长内使用次数须为正整数')
+      return
+    }
+  }
   const payload = { ...editingKey }
   if (payload.card_type === 'time' && isPermanentDurationUnit(payload.duration_unit)) {
     payload.duration = 0
   }
-  if (!payload.adjust_amount || Number(payload.adjust_amount) <= 0) {
+  if (payload.card_type === 'time_count' || !payload.adjust_amount || Number(payload.adjust_amount) <= 0) {
     delete payload.adjust_amount
     delete payload.adjust_unit
     delete payload.adjust_direction
@@ -2680,6 +2904,10 @@ const copyKey = async (cardKey) => {
   color: #6b7280;
 }
 
+.form-hint--error {
+  color: #b91c1c;
+}
+
 /* 生成卡密：同机时长叠加 — 卡片 + iOS 风格开关 */
 .stack-time-stack-group {
   margin-bottom: 1.5rem;
@@ -2846,6 +3074,18 @@ const copyKey = async (cardKey) => {
   font-size: 0.75rem;
 }
 
+.time-count-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.cycle-window-text {
+  font-size: 0.7rem;
+  color: #7c3aed;
+  white-space: nowrap;
+}
+
 .card-type {
   padding: 0.1rem 0.35rem;
   border-radius: 3px;
@@ -2863,6 +3103,11 @@ const copyKey = async (cardKey) => {
 .card-type.count {
   background: #fce7f3;
   color: #be185d;
+}
+
+.card-type.time_count {
+  background: #ede9fe;
+  color: #6d28d9;
 }
 
 .encrypt-tag {

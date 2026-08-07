@@ -237,11 +237,11 @@ public class OpenApiController {
             @RequestBody Map<String, String> jsonBody
     ) {
         return executeUseCard(
-                jsonBody.get("api_key"),
-                jsonBody.get("card_key"),
-                jsonBody.get("device_id"),
-                jsonBody.get("ip_address"),
-                jsonBody.get("machine_code"),
+            jsonBody.get("api_key"),
+            jsonBody.get("card_key"),
+            jsonBody.get("device_id"),
+            jsonBody.get("ip_address"),
+            jsonBody.get("machine_code"),
                 request,
                 false
         );
@@ -375,8 +375,8 @@ public class OpenApiController {
             if (cardType == null || cardType.isEmpty()) {
                 cardType = "time";
             }
-            if (!"time".equals(cardType) && !"count".equals(cardType)) {
-                return errorResponse(400, 400, "card_type 须为 time 或 count");
+            if (!"time".equals(cardType) && !"count".equals(cardType) && !"time_count".equals(cardType)) {
+                return errorResponse(400, 400, "card_type 须为 time、count 或 time_count");
             }
 
             int count = intVal(body, "count", 1);
@@ -390,8 +390,20 @@ public class OpenApiController {
             if (durationUnit == null || durationUnit.isEmpty()) {
                 durationUnit = "days";
             }
-            if ("time".equals(cardType) && !CardService.isPermanentUnit(durationUnit)) {
+            boolean isTimeCountCard = "time_count".equals(cardType);
+            if (("time".equals(cardType) || isTimeCountCard) && !CardService.isPermanentUnit(durationUnit)) {
                 CardService.validateDurationForUnit(duration, durationUnit);
+            }
+            Integer singleDuration = body.containsKey("single_duration") ? intVal(body, "single_duration", 0) : null;
+            Integer usesPerCycle = body.containsKey("uses_per_cycle") ? intVal(body, "uses_per_cycle", 0) : null;
+            if (isTimeCountCard) {
+                if (CardService.isPermanentUnit(durationUnit)) {
+                    return errorResponse(400, 400, "时间+次数卡不支持永久时长");
+                }
+                CardService.validateTimeCountRatio(duration, singleDuration != null ? singleDuration : 0);
+                if (usesPerCycle == null || usesPerCycle <= 0) {
+                    return errorResponse(400, 400, "单个时长内使用次数须为正整数");
+                }
             }
 
             String verifyMethod = stringVal(body, "verify_method");
@@ -421,7 +433,8 @@ public class OpenApiController {
                         count, cardType, duration, totalCount, verifyMethod, "advanced",
                         allowReverify, creatorType, creatorId, creatorName, apiKeyId,
                         stackTime, allowSelfUnbind, durationUnit,
-                        requireDeviceUnbind, unbindCooldown, unbindMax
+                        requireDeviceUnbind, unbindCooldown, unbindMax,
+                        singleDuration, usesPerCycle
                 );
             } else {
                 int keyLength = intVal(body, "key_length", 16);
@@ -434,7 +447,8 @@ public class OpenApiController {
                         count, cardType, duration, totalCount, verifyMethod, allowReverify,
                         creatorType, creatorId, creatorName, apiKeyId,
                         stackTime, allowSelfUnbind, keyLength, manualKeys, keyPrefix, durationUnit,
-                        requireDeviceUnbind, unbindCooldown, unbindMax
+                        requireDeviceUnbind, unbindCooldown, unbindMax,
+                        singleDuration, usesPerCycle
                 );
             }
 
@@ -482,7 +496,9 @@ public class OpenApiController {
             @RequestParam(value = "stack_time_if_same_machine", required = false) Boolean stackTime,
             @RequestParam(value = "allow_self_unbind", required = false) Boolean allowSelfUnbind,
             @RequestParam(value = "key_length", required = false) Integer keyLength,
-            @RequestParam(value = "key_prefix", required = false) String keyPrefix
+            @RequestParam(value = "key_prefix", required = false) String keyPrefix,
+            @RequestParam(value = "single_duration", required = false) Integer singleDuration,
+            @RequestParam(value = "uses_per_cycle", required = false) Integer usesPerCycle
     ) {
         Map<String, Object> body = new HashMap<>();
         if (openToken != null) body.put("open_token", openToken);
@@ -500,6 +516,8 @@ public class OpenApiController {
         if (allowSelfUnbind != null) body.put("allow_self_unbind", allowSelfUnbind);
         if (keyLength != null) body.put("key_length", keyLength);
         if (keyPrefix != null) body.put("key_prefix", keyPrefix);
+        if (singleDuration != null) body.put("single_duration", singleDuration);
+        if (usesPerCycle != null) body.put("uses_per_cycle", usesPerCycle);
         return executeCreateCards(request, body);
     }
 

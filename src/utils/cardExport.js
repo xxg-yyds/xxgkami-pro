@@ -63,8 +63,13 @@ export function getCardTypeText(cardType) {
   const typeMap = {
     time: '时间卡密',
     count: '次数卡密',
+    time_count: '时间+次数卡',
   }
   return typeMap[cardType] || cardType
+}
+
+export function isTimeLikeCardType(cardType) {
+  return cardType === 'time' || cardType === 'time_count'
 }
 
 export function getStatusText(status) {
@@ -109,12 +114,15 @@ export function mapApiKeyCard(c) {
   else if (statusCode === 4) statusDisplay = 'merged'
 
   const durationUnit = c.duration_unit || 'days'
-  const typeLabel = c.card_type === 'time' ? '时间卡' : '次数卡'
+  const typeLabel = getCardTypeText(c.card_type)
   let valueLabel
-  if (c.card_type === 'time') {
+  if (isTimeLikeCardType(c.card_type)) {
     if (durationUnit === 'permanent') valueLabel = '永久'
     else if (durationUnit === 'hours') valueLabel = `${c.duration}小时`
     else valueLabel = `${c.duration}天`
+    if (c.card_type === 'time_count') {
+      valueLabel += `（每${c.single_duration}${durationUnit === 'hours' ? '小时' : '天'}限${c.uses_per_cycle}次）`
+    }
   } else {
     valueLabel = `${c.total_count}次`
   }
@@ -141,6 +149,10 @@ export function mapApiKeyCard(c) {
     remaining_count: c.remaining_count,
     total_count: c.total_count,
     api_key_id: c.api_key_id,
+    single_duration: c.single_duration,
+    uses_per_cycle: c.uses_per_cycle,
+    cycle_start_time: c.cycle_start_time,
+    cycle_use_count: c.cycle_use_count,
   }
 }
 
@@ -205,7 +217,7 @@ export function processCardExportData(data, selectedColumns, formatDate) {
         : (item.ip_address ? `IP: ${item.ip_address}` : '-')
     }
     if (selectedColumns.includes('remaining_time')) {
-      if (item.card_type === 'time') {
+      if (isTimeLikeCardType(item.card_type)) {
         if (isPermanentDurationUnit(item.duration_unit)) {
           processed.remaining_time = item.expire_time ? '永久' : '永久（未激活）'
         } else if (item.expire_time) {
@@ -233,7 +245,7 @@ export function processCardExportData(data, selectedColumns, formatDate) {
     if (selectedColumns.includes('expire_time')) {
       processed.expire_time = item.expire_time
         ? formatDate(item.expire_time)
-        : (item.card_type === 'time' ? '未激活' : '-')
+        : (isTimeLikeCardType(item.card_type) ? '未激活' : '-')
     }
     if (selectedColumns.includes('create_time')) {
       processed.create_time = formatDate(item.create_time)

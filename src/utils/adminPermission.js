@@ -9,6 +9,8 @@ export const ADMIN_PERMISSION_LABELS = {
   notification: '通知管理',
   settings: '系统设置',
   maintenance: '系统维护',
+  announcement: '远程公告',
+  speedtest: '测速',
   system_info: '系统信息',
   admins: '管理员管理',
   logs: '操作日志'
