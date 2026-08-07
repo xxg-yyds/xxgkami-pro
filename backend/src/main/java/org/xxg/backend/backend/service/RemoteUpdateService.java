@@ -31,7 +31,7 @@ public class RemoteUpdateService {
     private static final String GITEE_PING = "https://gitee.com/";
     private static final String GITHUB_PING = "https://github.com/";
 
-    @Value("${xxgkami.update.gitee-version-json:https://gitee.com/xiaoxiaoguai-yyds/xxgkami-pro/raw/master/public/version.json}")
+    @Value("${xxgkami.update.gitee-version-json:https://gitee.com/xxg-yyds/xxgkami-pro/raw/master/public/version.json}")
     private String giteeVersionJsonUrl;
 
     @Value("${xxgkami.update.github-version-json:https://raw.githubusercontent.com/xxg-yyds/xxgkami-pro/refs/heads/master/public/version.json}")
@@ -213,7 +213,7 @@ public class RemoteUpdateService {
             return Optional.empty();
         }
         if (channel == Channel.GITEE) {
-            String base = "https://gitee.com/xiaoxiaoguai-yyds/xxgkami-pro/releases/download/" + version + "/";
+            String base = "https://gitee.com/xxg-yyds/xxgkami-pro/releases/download/" + version + "/";
             return Optional.of(new ReleaseArtifacts(Channel.GITEE, version, base + "dist.zip", base + "backend-0.0.1-SNAPSHOT.jar"));
         }
         String base = "https://github.com/xxg-yyds/xxgkami-pro/releases/download/" + version + "/";
