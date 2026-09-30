@@ -12,7 +12,7 @@
 [![Electron](https://img.shields.io/badge/Electron-43+-47848F?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
-**当前版本：网页版 `v1.0.8` · 桌面版 `v1.0.1`（2026-07-06）**
+**当前版本：网页版 `v1.1.0` · 桌面版 `v1.0.1`（2026-09-30）**
 
 **🔥 采用最新技术栈重构，性能提升300%，用户体验全面升级！**
 
@@ -21,6 +21,24 @@
 [🌟 立即体验](https://demo.xxgkami.com/) · [📖 部署指南](#-快速部署指南) · [🐛 反馈问题](https://github.com/xxg-yyds/xxgkami-pro/issues) · [💬 加入讨论](https://github.com/xxg-yyds/xxgkami-pro/discussions)
 
 </div>
+
+> [!IMPORTANT]
+> ### 🔒 自 v1.1.0 起暂停开源发布，系统依旧完全免费
+>
+> 从 **v1.1.0（2026-09-30）** 开始，本项目**暂停公开源码**，改为只发布编译后的安装包（前端 `dist.zip` 与后端 JAR）。**系统依旧完全免费使用**，下载、部署、在线更新方式都不变。
+>
+> **暂停开源的原因**
+>
+> - **破解和篡改越来越多**：卡密验证系统的核心就是验证与授权逻辑，源码完全公开后，有人照着源码绕过验证、伪造授权，或者改掉版权信息后二次售卖，直接损害了正常使用者的利益。
+> - **公开源码会给攻击者提供现成的思路**：卡密加密、授权校验、接口签名等关键实现一旦公开，攻击者可以直接对照源码找漏洞，所有部署了本系统的站点都会受影响。
+>
+> **为什么这样做对用户更好**
+>
+> - **系统更安全**：关键逻辑不再公开，破解和伪造卡密的难度明显提高，你手里卡密的价值更有保障。
+> - **使用体验更好**：精力可以放在修复问题和开发新功能上，不用一直处理盗版和被篡改版本带来的问题反馈。
+> - **不影响现有用户**：已有的卡密和数据可以在新版本继续使用，升级时不需要替换加密文件；v1.0.9 及更早版本已公开的源码仍按原开源协议提供。
+>
+> 有问题或建议欢迎通过 QQ 群 **1050160397** 或邮箱 xxgyyds@vip.qq.com 联系我们。
 
 > ⚠️ **仓库迁移说明**：旧版 GitHub 发布地址 [xiaoxiaoguai-yyds/xxgkami-pro](https://github.com/xiaoxiaoguai-yyds/xxgkami-pro) **已失效**，请勿再从此仓库拉取安装脚本或 Releases。  
 > 当前**新版本**仓库与发布地址：[**xxg-yyds/xxgkami-pro**](https://github.com/xxg-yyds/xxgkami-pro) · [Releases 下载页](https://github.com/xxg-yyds/xxgkami-pro/releases)
